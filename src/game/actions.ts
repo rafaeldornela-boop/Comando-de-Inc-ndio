@@ -12,16 +12,25 @@ import {
   posEqual,
   posKey,
 } from './map';
+import { createEmptyActionMetrics } from './classes';
 import { createReinforcementFirefighter } from './missions';
 import {
   ActionMode,
   ActionResult,
   EquipmentKind,
   Firefighter,
+  FirefighterActionMetrics,
   GridPos,
   TacticalGameState,
 } from './types';
 import { recomputeVisibility } from './visibility';
+
+function ensureMetrics(ff: Firefighter): FirefighterActionMetrics {
+  if (!ff.actionMetrics) {
+    ff.actionMetrics = createEmptyActionMetrics();
+  }
+  return ff.actionMetrics;
+}
 
 function cloneStateForAction(state: TacticalGameState): TacticalGameState {
   return {
@@ -35,6 +44,7 @@ function cloneStateForAction(state: TacticalGameState): TacticalGameState {
       pos: { ...ff.pos },
       perks: ff.perks ? [...ff.perks] : [],
       equipment: ff.equipment.map((e) => ({ ...e })),
+      actionMetrics: ff.actionMetrics ? { ...ff.actionMetrics } : createEmptyActionMetrics(),
     })),
     pois: state.pois.map((p) => ({ ...p, pos: { ...p.pos } })),
     surprisesDiscovered: state.surprisesDiscovered ? [...state.surprisesDiscovered] : [],
@@ -55,9 +65,17 @@ export function hasEquipment(ff: Firefighter, kind: EquipmentKind): boolean {
 }
 
 export function getBreachCost(ff: Firefighter): number {
-  if (ff.specialty === 'breaching') return 1;
+  if (ff.specialty === 'breaching' || ff.perks?.includes('tech_forced_entry')) return 1;
   if (hasEquipment(ff, 'axe') || hasEquipment(ff, 'halligan')) return 1;
   return 2;
+}
+
+export function getHoseRange(ff: Firefighter): number {
+  return ff.perks?.includes('comb_jet_control') ? 3 : 2;
+}
+
+export function getIsolateRange(ff: Firefighter): number {
+  return ff.perks?.includes('haz_containment') ? 2 : 1;
 }
 
 function fail(state: TacticalGameState, message: string): ActionResult {
@@ -82,14 +100,15 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
 
   if (mode === 'hose') {
     if (!hasEquipment(ff, 'hose') || ff.ap < 1) return [];
+    const maxR = getHoseRange(ff);
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
         const p = { x, y };
         const d = manhattan(ff.pos, p);
-        if (d > 2) continue;
+        if (d > maxR) continue;
         const t = state.tiles[y][x];
         if (t.fire === 0 && !t.ember) continue;
-        if (hasClearLine(state, ff.pos, p, 2, 'water')) {
+        if (hasClearLine(state, ff.pos, p, maxR, 'water')) {
           targets.push(p);
         }
       }
@@ -118,7 +137,7 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
     const hasHose = hasEquipment(ff, 'hose');
     const hasExt = hasEquipment(ff, 'extinguisher');
     if ((!hasHose && !hasExt) || ff.ap < 1) return [];
-    const maxR = hasHose ? 2 : 1;
+    const maxR = hasHose ? getHoseRange(ff) : 1;
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
         const p = { x, y };
@@ -136,16 +155,17 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
 
   if (mode === 'isolate') {
     if (ff.ap < 1) return [];
+    const maxR = getIsolateRange(ff);
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
         const p = { x, y };
-        if (manhattan(ff.pos, p) > 1) continue;
+        if (manhattan(ff.pos, p) > maxR) continue;
         const t = state.tiles[y][x];
         const canIsolate =
           (t.electricalPanel && !t.electricalShutoff) ||
           (t.gasValve && !t.gasValveClosed) ||
           (t.hazardFuel && t.fire === 0);
-        if (canIsolate && hasClearLine(state, ff.pos, p, 1, 'water')) {
+        if (canIsolate && hasClearLine(state, ff.pos, p, maxR, 'water')) {
           targets.push(p);
         }
       }
@@ -171,6 +191,10 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
   if (mode === 'breach') {
     const cost = getBreachCost(ff);
     if (ff.ap < cost) return [];
+    const canBreachWalls =
+      hasEquipment(ff, 'axe') ||
+      ff.specialty === 'breaching' ||
+      Boolean(ff.perks?.includes('tech_forced_entry'));
     for (const dir of CARDINAL_DIRS) {
       const p = { x: ff.pos.x + dir.x, y: ff.pos.y + dir.y };
       if (!inBounds(state, p.x, p.y)) continue;
@@ -179,7 +203,7 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
       const canBreachEdge =
         (edge?.kind === 'door' && (edge.doorState === 'locked' || edge.doorState === 'closed')) ||
         (edge?.kind === 'window' && edge.windowState === 'closed') ||
-        (edge?.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2 && (hasEquipment(ff, 'axe') || ff.specialty === 'breaching'));
+        (edge?.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2 && canBreachWalls);
       const canClearRubble = tile.rubble && (!edge || edge.kind === 'open' || edge.doorState === 'open' || edge.doorState === 'breached');
       if (canBreachEdge || canClearRubble) {
         targets.push(p);
@@ -313,6 +337,7 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
         victim.carriedBy = null;
         nextFf.carryingId = null;
         nextFf.carryingKind = null;
+        ensureMetrics(nextFf).victimsRescued += 1;
         rescueMsg = ` ${victim.name} entregue em segurança na Zona Segura!`;
       }
     }
@@ -326,6 +351,7 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
         downed.maxAp = 3;
         nextFf.carryingId = null;
         nextFf.carryingKind = null;
+        ensureMetrics(nextFf).victimsRescued += 1;
         rescueMsg = ` ${downed.name} retirado para a Zona Segura e estabilizado!`;
       }
     }
@@ -337,6 +363,9 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
     const poiHere = next.pois.find((p) => !p.revealed && !p.rescued && !p.lost && posEqual(p.pos, dest));
     if (poiHere) {
       poiHere.revealed = true;
+      if (poiHere.kind === 'victim') {
+        ensureMetrics(nextFf).victimsLocated += 1;
+      }
       rescueMsg += poiHere.kind === 'victim'
         ? ` Vítima localizada: ${poiHere.name}!`
         : ` Alarme falso verificado (${poiHere.name}).`;
@@ -367,7 +396,7 @@ export function performFightFire(
   if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado.`);
   if (ff.ap < 1) return fail(state, 'Pontos de ação insuficientes.');
 
-  const maxRange = tool === 'hose' ? 2 : 1;
+  const maxRange = tool === 'hose' ? getHoseRange(ff) : 1;
   const item = ff.equipment.find((e) => e.kind === tool && (e.charges === undefined || e.charges > 0));
   if (!item) {
     return fail(
@@ -392,6 +421,7 @@ export function performFightFire(
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
   const nextItem = nextFf.equipment.find((e) => e.id === item.id)!;
   const nextTile = next.tiles[target.y][target.x];
+  const metrics = ensureMetrics(nextFf);
 
   nextFf.ap -= 1;
   if (nextItem.charges !== undefined) {
@@ -407,19 +437,41 @@ export function performFightFire(
         : 2
       : 2) + perkBonus;
 
+  const hasShockImmunity =
+    Boolean(nextFf.perks?.includes('risk_sense')) ||
+    nextFf.specialty === 'hazmat' ||
+    Boolean(nextFf.perks?.includes('haz_suit_shield'));
+
   let shockNote = '';
-  if (tool === 'hose' && nextTile.electrified && !nextFf.perks?.includes('risk_sense')) {
+  if (tool === 'hose' && nextTile.electrified && !hasShockImmunity) {
     nextFf.health = Math.max(5, nextFf.health - 12);
     shockNote = ' ATENÇÃO: água em área energizada causou choque (-12 HP)!';
   }
+
+  const hasOverhaul = Boolean(nextFf.perks?.includes('comb_overhaul'));
+  const hasJetControl = Boolean(nextFf.perks?.includes('comb_jet_control'));
 
   let msg: string;
   if (nextTile.fire > 0) {
     const prevLevel = nextTile.fire;
     nextTile.fire = Math.max(0, nextTile.fire - power);
+    metrics.firesReduced += 1;
+    if (hasOverhaul) {
+      nextFf.heat = Math.max(0, nextFf.heat - 10);
+    }
     if (nextTile.fire === 0) {
-      nextTile.ember = tool === 'hose' && prevLevel >= 3 && nextFf.specialty !== 'firefighting';
-      nextTile.smoke = Math.max(0, nextTile.smoke - 1);
+      nextTile.ember =
+        !hasOverhaul && tool === 'hose' && prevLevel >= 3 && nextFf.specialty !== 'firefighting';
+      nextTile.smoke = Math.max(0, nextTile.smoke - (hasJetControl ? 2 : 1));
+      if (hasJetControl) {
+        for (const dir of CARDINAL_DIRS) {
+          const ax = target.x + dir.x;
+          const ay = target.y + dir.y;
+          if (inBounds(next, ax, ay) && next.tiles[ay][ax].smoke > 0) {
+            next.tiles[ay][ax].smoke = Math.max(0, next.tiles[ay][ax].smoke - 1);
+          }
+        }
+      }
       msg = nextTile.ember
         ? `${nextFf.callsign} abateu chamas com ${nextItem.shortName} (brasas residuais permanecem).${shockNote}`
         : `${nextFf.callsign} extinguiu o foco de incêndio com ${nextItem.shortName}!${shockNote}`;
@@ -429,6 +481,10 @@ export function performFightFire(
   } else {
     nextTile.ember = false;
     nextTile.smoke = Math.max(0, nextTile.smoke - 1);
+    metrics.embersCleared += 1;
+    if (hasOverhaul) {
+      nextFf.heat = Math.max(0, nextFf.heat - 10);
+    }
     msg = `${nextFf.callsign} eliminou foco de reignição (rescaldo completo).${shockNote}`;
   }
 
@@ -453,7 +509,7 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
   if (!hasHose && !hasExt) {
     return fail(state, `${ff.callsign} precisa de Mangueira ou Extintor para estabelecer linha de contenção.`);
   }
-  const maxRange = hasHose ? 2 : 1;
+  const maxRange = hasHose ? getHoseRange(ff) : 1;
   if (!inBounds(state, target.x, target.y)) return fail(state, 'Alvo inválido.');
   if (!hasClearLine(state, ff.pos, target, maxRange, 'water')) {
     return fail(state, 'Sem linha livre até essa passagem para criar linha de contenção.');
@@ -473,12 +529,14 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
     if (ext && ext.charges !== undefined) ext.charges = Math.max(0, ext.charges - 1);
   }
 
-  const turns = nextFf.perks?.includes('veteran_hose') ? 2 : 1;
+  const hasMasterLine = Boolean(nextFf.perks?.includes('comb_master_line'));
+  const turns = (nextFf.perks?.includes('veteran_hose') ? 2 : 1) + (hasMasterLine ? 2 : 0);
   nextTile.protectedTurns = Math.max(nextTile.protectedTurns ?? 0, turns);
   nextTile.ember = false;
   if (nextTile.fire > 0) {
-    nextTile.fire = Math.max(0, nextTile.fire - 1);
+    nextTile.fire = Math.max(0, nextTile.fire - (hasMasterLine ? 2 : 1));
   }
+  ensureMetrics(nextFf).containmentPlaced += 1;
 
   const msg = `${nextFf.callsign} estabeleceu Linha de Contenção por ${turns} turno(s) — bloqueia avanço do fogo (-1 PA).`;
   appendLog(next, msg);
@@ -497,7 +555,8 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
   if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado.`);
   if (ff.ap < 1) return fail(state, 'Pontos de ação insuficientes.');
   if (!inBounds(state, target.x, target.y)) return fail(state, 'Alvo inválido.');
-  if (manhattan(ff.pos, target) > 1 || !hasClearLine(state, ff.pos, target, 1, 'water')) {
+  const maxRange = getIsolateRange(ff);
+  if (manhattan(ff.pos, target) > maxRange || !hasClearLine(state, ff.pos, target, maxRange, 'water')) {
     return fail(state, 'Aproxime-se do quadro elétrico, válvula de gás ou inflamável para isolar.');
   }
 
@@ -505,19 +564,31 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
   const next = cloneStateForAction(state);
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
   const nextTile = next.tiles[target.y][target.x];
+  const hasHazContainment = Boolean(nextFf.perks?.includes('haz_containment'));
+
+  const applyHazBonusAp = (): string => {
+    if (hasHazContainment && !nextFf.usedHazBonusThisTurn) {
+      nextFf.ap = Math.min(nextFf.maxAp + 1, nextFf.ap + 1);
+      nextFf.usedHazBonusThisTurn = true;
+      return ' (+1 PA Isolamento Técnico!)';
+    }
+    return '';
+  };
 
   // 1. Electrical Panel Shutoff
   if (tile.electricalPanel && !tile.electricalShutoff) {
     nextFf.ap -= 1;
     nextTile.electricalShutoff = true;
     next.hazardsIsolated = (next.hazardsIsolated ?? 0) + 1;
+    ensureMetrics(nextFf).hazardsIsolated += 1;
     // De-energize all electrified tiles in the building!
     for (let y = 0; y < next.height; y++) {
       for (let x = 0; x < next.width; x++) {
         next.tiles[y][x].electrified = false;
       }
     }
-    const msg = `${nextFf.callsign} desligou o Quadro Elétrico! Piso desenergizado e risco de curto eliminado (-1 PA).`;
+    const bonusNote = applyHazBonusAp();
+    const msg = `${nextFf.callsign} desligou o Quadro Elétrico! Piso desenergizado e risco de curto eliminado (-1 PA).${bonusNote}`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
   }
@@ -528,15 +599,20 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
     nextTile.gasValveClosed = true;
     nextTile.gas = 0;
     next.hazardsIsolated = (next.hazardsIsolated ?? 0) + 1;
-    // Reduce gas across the same room
+    ensureMetrics(nextFf).hazardsIsolated += 1;
+    const fullPurge = nextFf.specialty === 'hazmat' || hasHazContainment;
+    // Reduce or fully purge gas across the same room
     for (let y = 0; y < next.height; y++) {
       for (let x = 0; x < next.width; x++) {
         if (next.tiles[y][x].roomId === nextTile.roomId) {
-          next.tiles[y][x].gas = Math.max(0, (next.tiles[y][x].gas ?? 0) - 1);
+          next.tiles[y][x].gas = fullPurge ? 0 : Math.max(0, (next.tiles[y][x].gas ?? 0) - 1);
         }
       }
     }
-    const msg = `${nextFf.callsign} fechou o Registro de Gás! Vazamento estancado e risco de explosão reduzido (-1 PA).`;
+    const bonusNote = applyHazBonusAp();
+    const msg = fullPurge
+      ? `${nextFf.callsign} fechou o Registro de Gás e purgou toda a nuvem do cômodo (-1 PA).${bonusNote}`
+      : `${nextFf.callsign} fechou o Registro de Gás! Vazamento estancado e risco de explosão reduzido (-1 PA).${bonusNote}`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
   }
@@ -546,7 +622,9 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
     nextFf.ap -= 1;
     nextTile.hazardFuel = false;
     next.hazardsIsolated = (next.hazardsIsolated ?? 0) + 1;
-    const msg = `${nextFf.callsign} isolou e resfriou o material inflamável, eliminando risco de flashover (-1 PA).`;
+    ensureMetrics(nextFf).hazardsIsolated += 1;
+    const bonusNote = applyHazBonusAp();
+    const msg = `${nextFf.callsign} isolou e resfriou o material inflamável, eliminando risco de flashover (-1 PA).${bonusNote}`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'extinguisher', fxPos: target };
   }
@@ -626,7 +704,13 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
   if (targetTile.rubble && (dist === 0 || !getEdge(next.edges, ff.pos, targetPos) || getEdge(next.edges, ff.pos, targetPos)?.kind === 'open' || getEdge(next.edges, ff.pos, targetPos)?.doorState === 'open' || getEdge(next.edges, ff.pos, targetPos)?.doorState === 'breached')) {
     targetTile.rubble = false;
     nextFf.ap -= cost;
-    const msg = `${nextFf.callsign} removeu escombros e liberou a passagem (-${cost} PA).`;
+    ensureMetrics(nextFf).rubbleCleared += 1;
+    let structNote = '';
+    if (nextFf.perks?.includes('tech_rubble_clear')) {
+      next.structuralIntegrity = Math.min(next.maxStructuralIntegrity, next.structuralIntegrity + 1);
+      structNote = ' (+1 integridade por escoramento!)';
+    }
+    const msg = `${nextFf.callsign} removeu escombros e liberou a passagem (-${cost} PA).${structNote}`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }
@@ -640,6 +724,7 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
   if (edge.kind === 'door' && (edge.doorState === 'locked' || edge.doorState === 'closed')) {
     edge.doorState = 'breached';
     nextFf.ap -= cost;
+    ensureMetrics(nextFf).accessesBreached += 1;
     const msg = `${nextFf.callsign} arrombou a porta trancada (-${cost} PA)!`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
@@ -648,21 +733,27 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
   if (edge.kind === 'window' && edge.windowState === 'closed') {
     edge.windowState = 'broken';
     nextFf.ap -= cost;
+    ensureMetrics(nextFf).accessesBreached += 1;
     const msg = `${nextFf.callsign} rompeu a janela para ventilação e acesso alternativo (-${cost} PA).`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }
 
   if (edge.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2) {
-    if (!hasEquipment(ff, 'axe') && ff.specialty !== 'breaching') {
+    if (!hasEquipment(ff, 'axe') && ff.specialty !== 'breaching' && !ff.perks?.includes('tech_forced_entry')) {
       return fail(state, 'É necessário um Machado para abrir passagem em paredes internas.');
     }
     edge.wallDamage = 2;
-    if (!nextFf.perks?.includes('rapid_breach')) {
+    const hasStructRead = Boolean(nextFf.perks?.includes('tech_structural_read'));
+    if (!nextFf.perks?.includes('rapid_breach') && !hasStructRead) {
       next.structuralIntegrity = Math.max(1, next.structuralIntegrity - 1);
     }
+    if (hasStructRead) {
+      targetTile.structuralDamage = Math.max(0, targetTile.structuralDamage - 1);
+    }
     nextFf.ap -= cost;
-    const msg = `${nextFf.callsign} rompeu a divisória interna com machado, criando acesso alternativo (-${cost} PA).`;
+    ensureMetrics(nextFf).accessesBreached += 1;
+    const msg = `${nextFf.callsign} rompeu a divisória interna criando acesso alternativo (-${cost} PA).`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }
@@ -697,6 +788,9 @@ export function performInspect(state: TacticalGameState, ffId: string, targetPos
   let msg = '';
   if (poi) {
     poi.revealed = true;
+    if (poi.kind === 'victim') {
+      ensureMetrics(nextFf).victimsLocated += 1;
+    }
     msg =
       poi.kind === 'victim'
         ? `${nextFf.callsign} localizou ${poi.name}! (${poi.health}% vitalidade — preste APH ou transporte).`
@@ -723,13 +817,18 @@ export function performThermalScan(state: TacticalGameState, ffId: string, cente
   const next = cloneStateForAction(state);
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
   nextFf.ap -= 1;
+  const metrics = ensureMetrics(nextFf);
+  metrics.thermalScans += 1;
 
   const cam = nextFf.equipment.find((e) => e.kind === 'thermal_camera');
   if (cam && cam.charges !== undefined) {
     cam.charges = Math.max(0, cam.charges - 1);
   }
 
-  const radius = nextFf.specialty === 'search_rescue' ? 4 : 3;
+  const radius =
+    (nextFf.specialty === 'search_rescue' ? 4 : 3) +
+    (nextFf.perks?.includes('sr_thermal_sweep') ? 2 : 0);
+  const quickLocate = Boolean(nextFf.perks?.includes('sr_quick_locate'));
   let foundVictims = 0;
   let foundFires = 0;
 
@@ -749,6 +848,10 @@ export function performThermalScan(state: TacticalGameState, ffId: string, cente
       poi.thermalIdentified = true;
       if (poi.kind === 'victim') {
         foundVictims += 1;
+        if (quickLocate && !poi.revealed) {
+          poi.revealed = true;
+          metrics.victimsLocated += 1;
+        }
       } else {
         // Thermal camera immediately rules out cold false alarms!
         poi.revealed = true;
@@ -756,7 +859,8 @@ export function performThermalScan(state: TacticalGameState, ffId: string, cente
     }
   }
 
-  const msg = `${nextFf.callsign} fez varredura térmica (raio ${radius}): ${foundVictims} sinal(is) de vida e ${foundFires} foco(s) de calor detectados.`;
+  const quickNote = quickLocate && foundVictims > 0 ? ' Vítimas reveladas diretamente no mapa!' : '';
+  const msg = `${nextFf.callsign} fez varredura térmica (raio ${radius}): ${foundVictims} sinal(is) de vida e ${foundFires} foco(s) de calor detectados.${quickNote}`;
   appendLog(next, msg);
   return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'thermal', fxPos: centerPos };
 }
@@ -770,6 +874,8 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
 
   const next = cloneStateForAction(state);
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+  const hasTriage = Boolean(nextFf.perks?.includes('aph_triage'));
+  const hasFieldStab = Boolean(nextFf.perks?.includes('aph_field_stabilize'));
 
   // Priority 1: Assist injured/incapacitated teammate
   const other = next.firefighters.find(
@@ -777,7 +883,8 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
   );
   if (other) {
     nextFf.ap -= 1;
-    const heal = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit') ? 40 : 22;
+    const baseHeal = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit') ? 40 : 22;
+    const heal = baseHeal + (hasTriage ? 15 : 0) + (hasFieldStab ? 15 : 0);
     other.health = Math.min(100, other.health + heal);
     other.heat = Math.max(0, other.heat - 25);
     other.exhaustion = Math.max(0, other.exhaustion - 25);
@@ -787,8 +894,9 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
       other.ap = Math.max(other.ap, 1);
     } else if (other.health > 45 && other.exhaustion < 80) {
       other.status = 'operational';
-      other.maxAp = 4;
+      other.maxAp = other.perks?.includes('tactical_ap') ? 5 : 4;
     }
+    ensureMetrics(nextFf).victimsStabilized += 1;
     const msg = `${nextFf.callsign} prestou socorro a ${other.callsign} (+${heal} HP, estado: ${other.status === 'operational' ? 'Operacional' : 'Ferido'}).`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'medkit', fxPos: targetPos };
@@ -801,9 +909,13 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
   if (victim) {
     nextFf.ap -= 1;
     const baseHeal = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit') ? 30 : 15;
-    const heal = baseHeal + (nextFf.perks?.includes('fast_extract') ? 15 : 0);
+    const heal =
+      baseHeal +
+      (nextFf.perks?.includes('fast_extract') ? 15 : 0) +
+      (hasTriage ? 15 : 0);
     victim.health = Math.min(100, victim.health + heal);
     victim.stabilized = true;
+    ensureMetrics(nextFf).victimsStabilized += 1;
     const msg = `${nextFf.callsign} prestou atendimento inicial a ${victim.name} (estabilizada, ${victim.health}% vitalidade).`;
     appendLog(next, msg);
     return { state: next, ok: true, message: msg, sound: 'medkit', fxPos: targetPos };
@@ -834,6 +946,7 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
         victim.pos = { ...nextFf.pos };
         if (isSafeZoneTile(next, nextFf.pos)) {
           victim.rescued = true;
+          ensureMetrics(nextFf).victimsRescued += 1;
         }
       }
     }

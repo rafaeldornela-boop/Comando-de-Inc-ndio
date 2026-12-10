@@ -7,12 +7,18 @@ import { ActionMode, Edge, GridPos, TacticalGameState, TurnEvent } from '../game
 import {
   createFirefighterModel,
   createFireTruckModel,
-  createFurniturePropModel,
   createPoi3DModel,
   createRubbleModel,
-  createYardTreeModel,
 } from './models';
+import { buildScenarioEnvironment, getScenarioVisualConfig } from './environments';
+import { buildTilePropComposition } from './props';
 import { createLabelSprite, createProceduralTextures, ProceduralTextureSet } from './textures';
+import {
+  animateArticulatedVictim,
+  ArticulatedVictimVisual,
+  createCarriedVictimModel,
+  updateVictimConditionVisuals,
+} from './victims';
 
 export interface SceneActionFx {
   id: string;
@@ -108,6 +114,8 @@ interface FirefighterVisual {
   id: string;
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  carriedVictimMount: THREE.Group;
+  carriedVictimId: string | null;
   selectionRing: THREE.Mesh;
   carryIndicator: THREE.Mesh;
   badge: THREE.Sprite;
@@ -124,6 +132,7 @@ interface PoiVisual {
   unknownBeacon: THREE.Group;
   thermalBeacon: THREE.Group;
   victimGroup: THREE.Group;
+  articulatedVictim: ArticulatedVictimVisual;
   statusRing: THREE.Mesh;
 }
 
@@ -158,6 +167,9 @@ export class TacticalScene3D {
   private ffVisuals = new Map<string, FirefighterVisual>();
   private poiVisuals = new Map<string, PoiVisual>();
   private fireTruck: { group: THREE.Group; beaconRed: THREE.Mesh; beaconBlue: THREE.Mesh } | null = null;
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
   private fireLights: THREE.PointLight[] = [];
 
   private hoverMesh: THREE.Mesh;
@@ -277,9 +289,8 @@ export class TacticalScene3D {
     // 4. Balanced 3-Point Nocturnal + Firelight Rig
     this.setupLighting();
 
-    // 5. Build Neighborhood Surroundings, Cutaway House, Props, Units, POIs
+    // 5. Build Scenario-Specific Surroundings, Cutaway Building, Props, Units, POIs
     this.scene.add(this.missionGroup);
-    this.buildSurroundings();
     this.rebuildMissionScene(initialState);
 
     // 6. Interactive Hover / Inspect / Path Preview Meshes
@@ -361,30 +372,30 @@ export class TacticalScene3D {
   }
 
   private setupLighting(): void {
-    // Cool nocturnal sky vs warm asphalt bounce
-    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x292524, 0.85);
-    this.scene.add(hemi);
+    // Cool nocturnal sky vs warm ground bounce (updated dynamically per scenario)
+    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x292524, 0.88);
+    this.scene.add(this.hemiLight);
 
     // Warm angled key light (moon/emergency scene floodlight)
-    const key = new THREE.DirectionalLight(0xfff1dc, 1.45);
-    key.position.set(-8, 15, 9);
-    key.castShadow = !this.isSoftwareGl;
-    key.shadow.mapSize.set(1024, 1024);
-    key.shadow.camera.near = 2;
-    key.shadow.camera.far = 36;
+    this.keyLight = new THREE.DirectionalLight(0xfff1dc, 1.48);
+    this.keyLight.position.set(-8, 15, 9);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 36;
     const d = 10;
-    key.shadow.camera.left = -d;
-    key.shadow.camera.right = d;
-    key.shadow.camera.top = d;
-    key.shadow.camera.bottom = -d;
-    key.shadow.bias = -0.0005;
-    key.shadow.normalBias = 0.02;
-    this.scene.add(key);
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
 
     // Subtle cool rim backlight to separate walls & silhouettes
-    const rim = new THREE.DirectionalLight(0x60a5fa, 0.55);
-    rim.position.set(10, 9, -11);
-    this.scene.add(rim);
+    this.rimLight = new THREE.DirectionalLight(0x60a5fa, 0.55);
+    this.rimLight.position.set(10, 9, -11);
+    this.scene.add(this.rimLight);
 
     // Up to 4 dynamic unshadowed firelight PointLights positioned dynamically on strongest flames
     for (let i = 0; i < 4; i++) {
@@ -395,76 +406,21 @@ export class TacticalScene3D {
     }
   }
 
-  private buildSurroundings(): void {
-    // Expansive nocturnal neighborhood ground plane well below tile slab (zero z-fighting)
-    const outerGround = new THREE.Mesh(
-      new THREE.PlaneGeometry(76, 76),
-      new THREE.MeshStandardMaterial({
-        map: this.textures.asphalt,
-        color: 0xffffff,
-        roughness: 0.92,
-        metalness: 0.04,
-      }),
-    );
-    this.textures.asphalt.repeat.set(18, 18);
-    outerGround.rotation.x = -Math.PI / 2;
-    outerGround.position.y = -0.14;
-    outerGround.receiveShadow = true;
-    this.scene.add(outerGround);
-
-    // Tactical plot concrete curb base cleanly beneath the 12x9 floor tiles (top at y = -0.05)
-    const curb = new THREE.Mesh(
-      new THREE.BoxGeometry(this.gridW + 0.44, 0.09, this.gridH + 0.44),
-      new THREE.MeshStandardMaterial({ color: 0x263140, roughness: 0.86, metalness: 0.08 }),
-    );
-    curb.position.set(0, -0.095, 0);
-    curb.receiveShadow = true;
-    this.scene.add(curb);
-
-    // Street yellow dashed lane markings on left street edge
-    const laneMat = new THREE.MeshBasicMaterial({ color: 0xca8a04, transparent: true, opacity: 0.6 });
-    for (let i = -3; i <= 3; i++) {
-      const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.9), laneMat);
-      dash.rotation.x = -Math.PI / 2;
-      dash.position.set(-this.gridW / 2 - 1.4, -0.125, i * 1.9);
-      this.scene.add(dash);
-    }
-
-    // Natural backyard trees around the outer yard
-    const treePositions: Array<[number, number, number]> = [
-      [7.4, -4.6, 1.05],
-      [8.0, -0.8, 0.9],
-      [7.6, 3.8, 1.15],
-      [3.2, -5.8, 0.95],
-      [-2.2, -5.9, 1.1],
-      [5.4, 5.8, 0.88],
-    ];
-    for (const [tx, tz, sc] of treePositions) {
-      const tree = createYardTreeModel(sc);
-      tree.position.set(tx, -0.13, tz);
-      this.scene.add(tree);
-    }
-
-    // Streetlamp next to Safe Zone casting subtle scene ambiance
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.6 });
-    const lampGroup = new THREE.Group();
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 3.4, 8), poleMat);
-    pole.position.y = 1.7;
-    lampGroup.add(pole);
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.05, 0.05), poleMat);
-    arm.position.set(0.3, 3.35, 0);
-    lampGroup.add(arm);
-    const bulb = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.06, 0.12),
-      new THREE.MeshBasicMaterial({ color: 0xfef3c7, toneMapped: false }),
-    );
-    bulb.position.set(0.55, 3.3, 0);
-    lampGroup.add(bulb);
-    lampGroup.position.set(-this.gridW / 2 - 0.65, -0.13, 2.8);
-    this.scene.add(lampGroup);
+  private applyScenarioLighting(state: TacticalGameState): void {
+    const cfg = getScenarioVisualConfig(state.mission.scenarioType);
+    this.scene.background = new THREE.Color(cfg.backgroundHex);
+    this.scene.fog = new THREE.FogExp2(cfg.fogHex, cfg.fogDensity);
+    this.hemiLight.color.setHex(cfg.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(cfg.hemiGroundHex);
+    this.hemiLight.intensity = cfg.hemiIntensity;
+    this.keyLight.color.setHex(cfg.keyColorHex);
+    this.keyLight.intensity = cfg.keyIntensity;
+    this.rimLight.color.setHex(cfg.rimColorHex);
+    this.rimLight.intensity = cfg.rimIntensity;
   }
 
   private buildGridAndHouse(state: TacticalGameState): void {
+    const scenarioCfg = getScenarioVisualConfig(state.mission.scenarioType);
     const tileGeo = new THREE.BoxGeometry(0.988, 0.04, 0.988);
     const scorchGeo = new THREE.PlaneGeometry(0.94, 0.94);
     scorchGeo.rotateX(-Math.PI / 2);
@@ -473,7 +429,7 @@ export class TacticalScene3D {
     const fogGeo = new THREE.BoxGeometry(0.91, 1.02, 0.91);
 
     const floorMats = {
-      exterior: new THREE.MeshStandardMaterial({ color: 0x1e2936, roughness: 0.92, metalness: 0.04 }),
+      exterior: new THREE.MeshStandardMaterial({ color: scenarioCfg.exteriorFloorHex, roughness: 0.92, metalness: 0.04 }),
       safe_zone: new THREE.MeshStandardMaterial({
         map: this.textures.safeZone,
         color: 0xffffff,
@@ -759,14 +715,11 @@ export class TacticalScene3D {
         rubbleGroup.visible = tile.rubble;
         this.missionGroup.add(rubbleGroup);
 
-        // Composite Furniture / Industrial Prop
-        let propGroup: THREE.Group | null = null;
-        if (tile.prop && tile.prop !== 'truck') {
-          propGroup = createFurniturePropModel(tile.prop);
-          if (propGroup) {
-            propGroup.position.set(wx, 0, wz);
-            this.missionGroup.add(propGroup);
-          }
+        // Multi-Object Prop Composition (primary prop + independent decorProps)
+        const propGroup = buildTilePropComposition(tile);
+        if (propGroup) {
+          propGroup.position.set(wx, 0, wz);
+          this.missionGroup.add(propGroup);
         }
 
         // Subtle warning border strip on Neighbor Building exposure tiles
@@ -811,27 +764,31 @@ export class TacticalScene3D {
     this.fireTruck.group.position.set(this.gridToWorldX(0), 0, this.gridToWorldZ(4.5));
     this.missionGroup.add(this.fireTruck.group);
 
-    // 3. Build 3D Cutaway Walls, Doors & Windows along Edges with dark architectural cutaway top caps
+    // 3. Build 3D Cutaway Walls, Doors & Windows along Edges with scenario-matched materials
     const extWallMat = new THREE.MeshStandardMaterial({
       map: this.textures.wallPlaster,
       bumpMap: this.textures.bumpNoise,
       bumpScale: 0.02,
-      color: 0x738396,
-      roughness: 0.82,
-      metalness: 0.05,
+      color: scenarioCfg.extWallHex,
+      roughness: state.mission.scenarioType === 'industrial' ? 0.56 : 0.82,
+      metalness: state.mission.scenarioType === 'industrial' ? 0.34 : 0.05,
     });
     const intWallMat = new THREE.MeshStandardMaterial({
       map: this.textures.wallPlaster,
-      color: 0x9ca8b8,
-      roughness: 0.84,
-      metalness: 0.04,
+      color: scenarioCfg.intWallHex,
+      roughness: state.mission.scenarioType === 'industrial' ? 0.64 : 0.84,
+      metalness: state.mission.scenarioType === 'industrial' ? 0.22 : 0.04,
     });
     const wallCapMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
+      color: scenarioCfg.wallCapHex,
       roughness: 0.72,
-      metalness: 0.12,
+      metalness: 0.14,
     });
-    const doorWoodMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.62, metalness: 0.08 });
+    const doorWoodMat = new THREE.MeshStandardMaterial({
+      color: scenarioCfg.doorHex,
+      roughness: state.mission.scenarioType === 'industrial' ? 0.48 : 0.62,
+      metalness: state.mission.scenarioType === 'industrial' ? 0.45 : 0.08,
+    });
     const lockMat = new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0x991b1b,
@@ -978,6 +935,7 @@ export class TacticalScene3D {
     const fv: FirefighterVisual = {
       id: ff.id,
       ...model,
+      carriedVictimId: null,
       worldX: wx,
       worldZ: wz,
       targetX: wx,
@@ -994,7 +952,7 @@ export class TacticalScene3D {
     }
 
     for (const poi of state.pois) {
-      const model = createPoi3DModel();
+      const model = createPoi3DModel(poi);
       model.root.position.set(this.gridToWorldX(poi.pos.x), 0, this.gridToWorldZ(poi.pos.y));
       this.missionGroup.add(model.root);
       this.poiVisuals.set(poi.id, {
@@ -1018,6 +976,8 @@ export class TacticalScene3D {
     this.currentMissionId = state.mission.id;
     this.gridW = state.width;
     this.gridH = state.height;
+    this.applyScenarioLighting(state);
+    this.missionGroup.add(buildScenarioEnvironment(state, this.textures));
     this.buildGridAndHouse(state);
     this.buildFirefightersAndPois(state);
   }
@@ -1197,12 +1157,26 @@ export class TacticalScene3D {
       fv.targetZ = nz;
       fv.selectionRing.visible = !isTitleShowcase && ff.id === nextState.selectedFirefighterId;
       fv.carryIndicator.visible = ff.carryingId !== null;
+
+      // Sync physical 3D carried victim model mounted on firefighter's shoulders
+      const desiredCarriedId = ff.carryingKind === 'victim' ? ff.carryingId : null;
+      if (fv.carriedVictimId !== desiredCarriedId) {
+        while (fv.carriedVictimMount.children.length > 0) {
+          fv.carriedVictimMount.remove(fv.carriedVictimMount.children[0]);
+        }
+        fv.carriedVictimId = desiredCarriedId;
+        if (desiredCarriedId) {
+          const carriedPoi = nextState.pois.find((p) => p.id === desiredCarriedId);
+          fv.carriedVictimMount.add(createCarriedVictimModel(carriedPoi?.victimProfile));
+        }
+      }
+
       // Tip firefighter sideways if incapacitated!
       fv.bodyGroup.rotation.z = ff.status === 'incapacitated' ? Math.PI / 2 : 0;
       fv.bodyGroup.position.y = ff.status === 'incapacitated' ? 0.16 : 0;
     }
 
-    // Update POIs / Victims
+    // Update POIs / Articulated Victims (pose + condition state)
     for (const poi of nextState.pois) {
       const pv = this.poiVisuals.get(poi.id);
       if (!pv) continue;
@@ -1218,6 +1192,7 @@ export class TacticalScene3D {
         pv.victimGroup.visible = poi.kind === 'victim';
         pv.statusRing.visible = poi.kind === 'victim';
         if (poi.kind === 'victim') {
+          updateVictimConditionVisuals(pv.articulatedVictim, poi);
           const rMat = pv.statusRing.material as THREE.MeshBasicMaterial;
           rMat.color.setHex(poi.stabilized ? 0x4ade80 : poi.health <= 40 ? 0xef4444 : 0xfbbf24);
         }
@@ -1659,14 +1634,22 @@ export class TacticalScene3D {
       (this.fireTruck.beaconBlue.material as THREE.MeshStandardMaterial).emissiveIntensity = phase ? 0.2 : 2.4;
     }
 
-    // POI gentle bobbing
+    // POI gentle bobbing & articulated victim animation (conscious waving vs unconscious stillness)
+    let poiIdx = 0;
     for (const pv of this.poiVisuals.values()) {
+      poiIdx += 1;
       if (!pv.root.visible) continue;
       if (pv.unknownBeacon.visible) {
         pv.unknownBeacon.position.y = Math.sin(t * 3.2) * 0.06;
       }
       if (pv.thermalBeacon.visible) {
         pv.thermalBeacon.rotation.y = t * 2.2;
+      }
+      if (pv.victimGroup.visible) {
+        const poi = this.state.pois.find((p) => p.id === pv.id);
+        if (poi && poi.kind === 'victim') {
+          animateArticulatedVictim(pv.articulatedVictim, poi, t, poiIdx * 1.7);
+        }
       }
     }
 

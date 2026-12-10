@@ -1,4 +1,5 @@
 import { applyRosterToMissionFirefighters, CampaignState } from './campaign';
+import { createEmptyActionMetrics } from './classes';
 import { simulateFireAndSmokeTurn } from './fire';
 import { simulateHazardsTurn } from './hazards';
 import { MISSION_RESIDENCIA_ALMEIDA, MissionBlueprint } from './missions';
@@ -7,6 +8,7 @@ import {
   CommandGrade,
   GamePhase,
   GridPos,
+  IndividualXpEntry,
   MissionOutcome,
   OutcomeClassification,
   TacticalGameState,
@@ -66,9 +68,13 @@ export function createInitialMissionState(
   campaign?: CampaignState,
 ): TacticalGameState {
   const rawFirefighters = blueprint.createFirefighters();
-  const firefighters = campaign
+  const hydrated = campaign
     ? applyRosterToMissionFirefighters(rawFirefighters, campaign)
     : rawFirefighters;
+  const firefighters = hydrated.map((ff) => ({
+    ...ff,
+    actionMetrics: ff.actionMetrics ? { ...ff.actionMetrics } : createEmptyActionMetrics(),
+  }));
 
   const base: TacticalGameState = {
     phase: initialPhase,
@@ -224,6 +230,50 @@ export function buildOutcomeSnapshot(
           : 60
       : Math.max(25, victimStats.rescued * 25);
 
+  const baseObjectiveXp =
+    result === 'victory'
+      ? 35 + (grade === 'S' ? 25 : grade === 'A' ? 15 : 5)
+      : 15 + victimStats.rescued * 8;
+
+  const individualXp: Record<string, IndividualXpEntry> = {};
+  for (const ff of state.firefighters) {
+    const m = ff.actionMetrics ?? createEmptyActionMetrics();
+    const actionXp =
+      m.firesReduced * 12 +
+      m.embersCleared * 8 +
+      m.containmentPlaced * 10 +
+      m.victimsLocated * 15 +
+      m.victimsStabilized * 15 +
+      m.victimsRescued * 28 +
+      m.hazardsIsolated * 18 +
+      m.accessesBreached * 10 +
+      m.rubbleCleared * 12 +
+      m.thermalScans * 8;
+
+    const highlights: string[] = [];
+    if (m.firesReduced > 0) highlights.push(`${m.firesReduced} foco(s) combatido(s)`);
+    if (m.embersCleared > 0) highlights.push(`${m.embersCleared} rescaldo(s)`);
+    if (m.containmentPlaced > 0) highlights.push(`${m.containmentPlaced} contenção(ões)`);
+    if (m.victimsLocated > 0) highlights.push(`${m.victimsLocated} vítima(s) localizada(s)`);
+    if (m.victimsStabilized > 0) highlights.push(`${m.victimsStabilized} atendimento(s) APH`);
+    if (m.victimsRescued > 0) highlights.push(`${m.victimsRescued} resgate(s)`);
+    if (m.hazardsIsolated > 0) highlights.push(`${m.hazardsIsolated} risco(s) isolado(s)`);
+    if (m.accessesBreached > 0) highlights.push(`${m.accessesBreached} acesso(s) aberto(s)`);
+    if (m.rubbleCleared > 0) highlights.push(`${m.rubbleCleared} escombro(s) removido(s)`);
+    if (m.thermalScans > 0) highlights.push(`${m.thermalScans} varredura(s) térmica(s)`);
+    if (highlights.length === 0) highlights.push('Apoio tático e cobertura');
+
+    const totalXp = Math.max(20, Math.min(180, baseObjectiveXp + actionXp));
+    individualXp[ff.id] = {
+      firefighterId: ff.id,
+      name: ff.name,
+      callsign: ff.callsign,
+      totalXp,
+      highlights,
+      victimsRescued: m.victimsRescued,
+    };
+  }
+
   return {
     result,
     reason,
@@ -243,6 +293,7 @@ export function buildOutcomeSnapshot(
     neighborDamaged,
     hazardsIsolated,
     xpEarnedPerFirefighter,
+    individualXp,
     decisionsSummary,
   };
 }

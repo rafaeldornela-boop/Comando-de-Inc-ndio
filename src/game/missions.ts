@@ -1,3 +1,4 @@
+import { createEmptyActionMetrics } from './classes';
 import { edgeKey } from './map';
 import {
   CombustibleType,
@@ -72,6 +73,7 @@ export function createDefaultSquad(): Firefighter[] {
       archetype: 'Veterano de Combate',
       bio: '18 anos na linha de frente. Controle superior de mangueira e rescaldo, mas acumula cansaço mais rápido sob calor intenso.',
       accentColor: '#38BDF8',
+      classId: 'combatente',
       specialty: 'firefighting',
       specialtyLabel: 'Combate a Incêndio',
       specialtyDesc: 'Maior poder de supressão com mangueira, estabelece linha de contenção e evita reignição.',
@@ -90,6 +92,7 @@ export function createDefaultSquad(): Firefighter[] {
       carryingId: null,
       carryingKind: null,
       usedSupportThisTurn: false,
+      actionMetrics: createEmptyActionMetrics(),
       equipment: [
         { id: 'eq_hose_1', kind: 'hose', name: 'Mangueira de Combate', shortName: 'Mangueira' },
         { id: 'eq_ext_1', kind: 'extinguisher', name: 'Extintor Portátil', shortName: 'Extintor', charges: 2, maxCharges: 2 },
@@ -105,6 +108,7 @@ export function createDefaultSquad(): Firefighter[] {
       archetype: 'Especialista em Salvamento',
       bio: 'Referência em busca sob fumaça densa e leitura térmica através de paredes.',
       accentColor: '#F59E0B',
+      classId: 'busca_salvamento',
       specialty: 'search_rescue',
       specialtyLabel: 'Busca e Salvamento',
       specialtyDesc: 'Alcance ampliado em fumaça e varredura térmica estendida (raio 4).',
@@ -123,6 +127,7 @@ export function createDefaultSquad(): Firefighter[] {
       carryingId: null,
       carryingKind: null,
       usedSupportThisTurn: false,
+      actionMetrics: createEmptyActionMetrics(),
       equipment: [
         { id: 'eq_therm_2', kind: 'thermal_camera', name: 'Câmera Térmica', shortName: 'Térmica', charges: 4, maxCharges: 4 },
         { id: 'eq_ext_2', kind: 'extinguisher', name: 'Extintor Portátil', shortName: 'Extintor', charges: 3, maxCharges: 3 },
@@ -138,8 +143,9 @@ export function createDefaultSquad(): Firefighter[] {
       archetype: 'Novato Vigoroso',
       bio: 'Ótimo preparo físico e velocidade para abrir acessos e remover escombros sob pressão.',
       accentColor: '#F97316',
+      classId: 'salvamento_tecnico',
       specialty: 'breaching',
-      specialtyLabel: 'Intervenção e Arrombamento',
+      specialtyLabel: 'Salvamento Técnico',
       specialtyDesc: 'Arromba portas, rompe divisórias e remove escombros gastando apenas 1 PA.',
       squad: 'alfa',
       xp: 0,
@@ -156,6 +162,7 @@ export function createDefaultSquad(): Firefighter[] {
       carryingId: null,
       carryingKind: null,
       usedSupportThisTurn: false,
+      actionMetrics: createEmptyActionMetrics(),
       equipment: [
         { id: 'eq_axe_3', kind: 'axe', name: 'Machado de Bombeiro', shortName: 'Machado' },
         { id: 'eq_hal_3', kind: 'halligan', name: 'Ferramenta Halligan', shortName: 'Halligan' },
@@ -171,8 +178,9 @@ export function createDefaultSquad(): Firefighter[] {
       archetype: 'Avaliadora de Riscos & APH',
       bio: 'Avalia riscos elétricos/gás em campo e estabiliza vítimas para extração rápida sem perda de ritmo.',
       accentColor: '#22C55E',
+      classId: 'aph',
       specialty: 'paramedic',
-      specialtyLabel: 'APH e Gestão de Riscos',
+      specialtyLabel: 'APH',
       specialtyDesc: 'Cura superior, isola energia/gás com segurança e transporta vítimas sem penalidade extra de PA.',
       squad: 'bravo',
       xp: 20,
@@ -189,6 +197,7 @@ export function createDefaultSquad(): Firefighter[] {
       carryingId: null,
       carryingKind: null,
       usedSupportThisTurn: false,
+      actionMetrics: createEmptyActionMetrics(),
       equipment: [
         { id: 'eq_med_4', kind: 'medkit', name: 'Kit APH de Emergência', shortName: 'Kit APH' },
         { id: 'eq_ext_4', kind: 'extinguisher', name: 'Extintor Portátil', shortName: 'Extintor', charges: 3, maxCharges: 3 },
@@ -208,6 +217,7 @@ export function createReinforcementFirefighter(spawnPos: GridPos): Firefighter {
     archetype: 'Guarnição de Reforço',
     bio: 'Despachado pela Central em viatura de apoio leve para reforçar contenção e evacuação.',
     accentColor: '#A855F7',
+    classId: 'combatente',
     specialty: 'firefighting',
     specialtyLabel: 'Apoio e Contenção',
     specialtyDesc: 'Reforço tático equipado com extintor, ferramenta Halligan e EPR carregado.',
@@ -227,6 +237,7 @@ export function createReinforcementFirefighter(spawnPos: GridPos): Firefighter {
     carryingId: null,
     carryingKind: null,
     usedSupportThisTurn: false,
+    actionMetrics: createEmptyActionMetrics(),
     equipment: [
       { id: 'eq_ext_5', kind: 'extinguisher', name: 'Extintor Portátil', shortName: 'Extintor', charges: 3, maxCharges: 3 },
       { id: 'eq_hal_5', kind: 'halligan', name: 'Ferramenta Halligan', shortName: 'Halligan' },
@@ -368,14 +379,56 @@ export const MISSION_RESIDENCIA_ALMEIDA: MissionBlueprint = {
     grid[6][5].prop = 'electrical_box';
     grid[6][5].hiddenSurprise = 'Quadro elétrico residencial ainda energizado no corredor — desligue com Isolar para evitar curtos.';
 
-    // Architectural Props
+    // Architectural Props & Multi-object Room Compositions (purely decorative, never block movement)
     grid[4][0].prop = 'truck';
+    // Cozinha: geladeira, bancada, armário e cadeiras
+    grid[1][4].decorProps = [
+      { kind: 'fridge', offsetX: 0.25, offsetZ: -0.25, rotY: 0, scale: 0.96 },
+      { kind: 'potted_plant', offsetX: -0.28, offsetZ: -0.28, scale: 0.72 },
+    ];
+    grid[3][2].decorProps = [
+      { kind: 'kitchen_cabinet', offsetX: -0.22, offsetZ: 0.12, rotY: Math.PI / 2 },
+    ];
+    // Sala de Estar: sofá, rack/TV, mesa com cadeiras, estante e vaso de planta
     grid[5][2].prop = 'sofa';
+    grid[5][2].decorProps = [
+      { kind: 'potted_plant', offsetX: -0.34, offsetZ: 0.34, scale: 0.85 },
+    ];
     grid[6][3].prop = 'table';
+    grid[6][3].decorProps = [
+      { kind: 'chair', offsetX: -0.35, offsetZ: 0, rotY: Math.PI / 2, scale: 0.85 },
+      { kind: 'chair', offsetX: 0.35, offsetZ: 0, rotY: -Math.PI / 2, scale: 0.85 },
+    ];
     grid[4][2].prop = 'tv';
+    grid[7][2].decorProps = [
+      { kind: 'bookshelf', offsetX: -0.25, offsetZ: 0.22, rotY: Math.PI / 2 },
+      { kind: 'potted_plant', offsetX: 0.3, offsetZ: 0.28, scale: 0.8 },
+    ];
+    // Banheiro & Quartos: pia, guarda-roupa, criado-mudo
     grid[1][7].prop = 'sink';
     grid[6][9].prop = 'bed_double';
+    grid[6][9].decorProps = [
+      { kind: 'nightstand', offsetX: 0.38, offsetZ: -0.22, scale: 0.82 },
+    ];
+    grid[4][10].decorProps = [
+      { kind: 'wardrobe', offsetX: 0.26, offsetZ: -0.2, rotY: -Math.PI / 2 },
+    ];
     grid[1][10].prop = 'bed_single';
+    grid[1][10].decorProps = [
+      { kind: 'nightstand', offsetX: -0.34, offsetZ: -0.22, scale: 0.8 },
+    ];
+    grid[1][8].decorProps = [
+      { kind: 'bookshelf', offsetX: -0.24, offsetZ: -0.26, rotY: 0, scale: 0.88 },
+    ];
+    // Varanda frontal: vasos decorativos
+    grid[7][6].decorProps = [
+      { kind: 'potted_plant', offsetX: 0.3, offsetZ: 0.25, scale: 0.9 },
+    ];
+    // Área externa: caixa de correio e lixeiras perto da calçada (fora da área de jogo bloqueável)
+    grid[8][4].decorProps = [
+      { kind: 'mailbox', offsetX: -0.15, offsetZ: 0.22, rotY: 0 },
+      { kind: 'trash_bin', offsetX: 0.25, offsetZ: 0.22, rotY: 0.2 },
+    ];
 
     return grid;
   },
@@ -423,6 +476,16 @@ export const MISSION_RESIDENCIA_ALMEIDA: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_female',
+        pose: 'lying_side',
+        shirtColor: '#2E8B7D',
+        pantsColor: '#334155',
+        hairColor: '#94A3B8',
+        skinColor: '#E8BC96',
+        hairStyle: 'bun',
+        conscious: false,
+      },
     },
     {
       id: 'poi_victim_2',
@@ -437,6 +500,16 @@ export const MISSION_RESIDENCIA_ALMEIDA: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'child',
+        pose: 'seated_wall',
+        shirtColor: '#E11D48',
+        pantsColor: '#1D4ED8',
+        hairColor: '#2B1B12',
+        skinColor: '#F1C6A1',
+        hairStyle: 'short',
+        conscious: true,
+      },
     },
     {
       id: 'poi_false_1',
@@ -578,16 +651,59 @@ export const MISSION_PADARIA_CENTRAL: MissionBlueprint = {
     grid[2][9].smoke = 2;
     grid[6][9].smoke = 1;
 
-    // Vehicle parked/blocking rear exterior lane + props
+    // Vehicle parked/blocking rear exterior lane + rich bakery/commercial compositions
     grid[0][4].prop = 'car_wreck';
     grid[0][4].rubble = true;
     grid[4][0].prop = 'truck';
-    grid[5][2].prop = 'counter';
-    grid[6][3].prop = 'counter';
+    // Forno & Cozinha da Padaria: forno industrial, geladeira expositora, sacos de farinha
+    grid[1][2].prop = 'bakery_oven';
+    grid[1][3].decorProps = [
+      { kind: 'bakery_fridge', offsetX: 0.15, offsetZ: -0.25, rotY: 0 },
+    ];
+    grid[3][2].decorProps = [
+      { kind: 'flour_sacks', offsetX: -0.22, offsetZ: 0.18, rotY: 0.4 },
+      { kind: 'crate_stack', offsetX: 0.25, offsetZ: 0.22, scale: 0.85 },
+    ];
+    grid[3][5].decorProps = [
+      { kind: 'flour_sacks', offsetX: 0.22, offsetZ: -0.2, rotY: -0.3 },
+    ];
+    // Salão Comercial: vitrine/balcões encostados nas bordas, caixa registradora, mesas de café com cadeiras
+    grid[5][2].decorProps = [
+      { kind: 'counter', offsetX: -0.24, offsetZ: -0.18, scale: 0.76 },
+      { kind: 'cash_register', offsetX: -0.22, offsetY: 0.38, offsetZ: -0.2, rotY: Math.PI / 2, scale: 0.85 },
+    ];
+    grid[6][3].decorProps = [
+      { kind: 'display_case', offsetX: -0.1, offsetZ: 0.3, scale: 0.78 },
+    ];
     grid[4][4].prop = 'shelf';
+    grid[7][4].decorProps = [
+      { kind: 'cafe_table', offsetX: 0, offsetZ: 0.06, scale: 0.92 },
+      { kind: 'chair', offsetX: -0.32, offsetZ: 0.06, rotY: Math.PI / 2, scale: 0.82 },
+      { kind: 'chair', offsetX: 0.32, offsetZ: 0.06, rotY: -Math.PI / 2, scale: 0.82 },
+    ];
+    grid[6][5].decorProps = [
+      { kind: 'cafe_table', offsetX: 0.05, offsetZ: 0.1, scale: 0.9 },
+      { kind: 'chair', offsetX: -0.28, offsetZ: 0.1, rotY: Math.PI / 2, scale: 0.8 },
+    ];
+    // Corredor de Carga: caixas e sacos de farinha
+    grid[1][7].decorProps = [
+      { kind: 'crate_stack', offsetX: 0.22, offsetZ: -0.22, scale: 0.9 },
+      { kind: 'flour_sacks', offsetX: -0.24, offsetZ: -0.18, rotY: 0.7 },
+    ];
+    // Estoque & Escritório: escrivaninha, cadeira, prateleiras comerciais
     grid[1][9].prop = 'desk';
+    grid[1][9].decorProps = [
+      { kind: 'chair', offsetX: 0, offsetZ: 0.32, rotY: Math.PI, scale: 0.84 },
+    ];
     grid[3][10].prop = 'shelf';
+    grid[4][8].decorProps = [
+      { kind: 'crate_stack', offsetX: -0.24, offsetZ: 0.22, scale: 0.86 },
+    ];
+    // Galeria Vizinha: estantes e vasos
     grid[6][9].prop = 'shelf';
+    grid[7][10].decorProps = [
+      { kind: 'display_case', offsetX: 0.15, offsetZ: 0.18, rotY: -Math.PI / 2 },
+    ];
     grid[2][6].rubble = true; // Fallen flour/supply rack
 
     return grid;
@@ -632,6 +748,16 @@ export const MISSION_PADARIA_CENTRAL: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_male',
+        pose: 'collapsed_emergency',
+        shirtColor: '#F1F5F9',
+        pantsColor: '#1E293B',
+        hairColor: '#CBD5E1',
+        skinColor: '#DFB18B',
+        hairStyle: 'cap',
+        conscious: true,
+      },
     },
     {
       id: 'poi_padaria_2',
@@ -646,6 +772,16 @@ export const MISSION_PADARIA_CENTRAL: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_female',
+        pose: 'seated_wall',
+        shirtColor: '#9F1239',
+        pantsColor: '#1E293B',
+        hairColor: '#4A2B1D',
+        skinColor: '#E5BA93',
+        hairStyle: 'long',
+        conscious: true,
+      },
     },
     {
       id: 'poi_padaria_3',
@@ -660,6 +796,16 @@ export const MISSION_PADARIA_CENTRAL: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_male',
+        pose: 'lying_back',
+        shirtColor: '#3F6212',
+        pantsColor: '#334155',
+        hairColor: '#1C1917',
+        skinColor: '#C9966E',
+        hairStyle: 'short',
+        conscious: false,
+      },
     },
     {
       id: 'poi_padaria_false',
@@ -807,11 +953,53 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
     grid[3][9].smoke = 2;
     grid[6][9].smoke = 1;
 
-    // Props
+    // Industrial Props & Multi-object Warehouse Compositions (non-blocking decorative props)
     grid[4][0].prop = 'truck';
-    grid[6][2].prop = 'shelf';
+    // Caldeira e Gás: cilindros pressurizados e tubulações industriais
+    grid[1][2].decorProps = [
+      { kind: 'gas_cylinder_rack', offsetX: -0.18, offsetZ: -0.22, rotY: 0 },
+      { kind: 'pipe_manifold', offsetX: 0.25, offsetZ: -0.25, rotY: Math.PI / 2 },
+    ];
+    grid[1][6].decorProps = [
+      { kind: 'pipe_manifold', offsetX: 0.22, offsetZ: -0.2, rotY: 0 },
+      { kind: 'drum_cluster', offsetX: -0.2, offsetZ: -0.18, scale: 0.85 },
+    ];
+    // Galpão Químico: empilhadeira, pallets, estantes industriais, tambores
+    grid[6][2].prop = 'industrial_rack';
+    grid[7][2].decorProps = [
+      { kind: 'pallet_crates', offsetX: -0.16, offsetZ: 0.16, rotY: 0.15 },
+    ];
+    grid[5][2].decorProps = [
+      { kind: 'forklift', offsetX: -0.06, offsetZ: 0.04, rotY: Math.PI / 2, scale: 0.82 },
+    ];
+    grid[3][2].decorProps = [
+      { kind: 'drum_cluster', offsetX: -0.2, offsetZ: -0.18, scale: 0.9 },
+    ];
+    grid[7][5].decorProps = [
+      { kind: 'industrial_rack', offsetX: 0.15, offsetZ: 0.18, rotY: Math.PI },
+    ];
+    grid[5][6].decorProps = [
+      { kind: 'pallet_crates', offsetX: 0.22, offsetZ: -0.12, scale: 0.84 },
+    ];
+    // Subestação Elétrica: transformador de alta tensão e barreiras técnicas
+    grid[7][10].decorProps = [
+      { kind: 'transformer', offsetX: 0.12, offsetZ: 0.12, rotY: -Math.PI / 2 },
+    ];
+    grid[5][10].decorProps = [
+      { kind: 'transformer', offsetX: 0.14, offsetZ: -0.14, rotY: -Math.PI / 2, scale: 0.88 },
+    ];
+    // Laboratório de Turno: bancadas, escrivaninhas e armários
     grid[1][9].prop = 'desk';
+    grid[1][9].decorProps = [
+      { kind: 'chair', offsetX: 0, offsetZ: 0.3, rotY: Math.PI, scale: 0.84 },
+    ];
     grid[2][10].prop = 'desk';
+    grid[1][7].decorProps = [
+      { kind: 'industrial_rack', offsetX: -0.22, offsetZ: -0.2, rotY: Math.PI / 2, scale: 0.85 },
+    ];
+    grid[4][10].decorProps = [
+      { kind: 'gas_cylinder_rack', offsetX: 0.24, offsetZ: 0.18, rotY: -Math.PI / 2, scale: 0.85 },
+    ];
 
     return grid;
   },
@@ -844,7 +1032,7 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
       id: 'poi_dep_1',
       kind: 'victim',
       name: 'Eng. Roberto (Técnico Químico)',
-      description: 'Ferido no laboratório após queda de prateleira durante a evacuação.',
+      description: 'Ferido e preso sob prateleira tombada no laboratório durante a evacuação.',
       pos: { x: 9, y: 2 },
       revealed: false,
       thermalIdentified: false,
@@ -853,12 +1041,22 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_male',
+        pose: 'trapped_rubble',
+        shirtColor: '#E2E8F0',
+        pantsColor: '#1E293B',
+        hairColor: '#64748B',
+        skinColor: '#E0B28A',
+        hairStyle: 'short',
+        conscious: true,
+      },
     },
     {
       id: 'poi_dep_2',
       kind: 'victim',
       name: 'Juliana (Operadora de Turno)',
-      description: 'Presa na subestação elétrica cercada por fumaça e cabos energizados.',
+      description: 'Caída de bruços na subestação elétrica cercada por fumaça e cabos energizados.',
       pos: { x: 9, y: 6 },
       revealed: false,
       thermalIdentified: false,
@@ -867,6 +1065,16 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_female',
+        pose: 'prone',
+        shirtColor: '#EA580C',
+        pantsColor: '#1E3A5F',
+        hairColor: '#291711',
+        skinColor: '#C58C63',
+        hairStyle: 'bun',
+        conscious: false,
+      },
     },
     {
       id: 'poi_dep_3',
@@ -881,6 +1089,16 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
       carriedBy: null,
       rescued: false,
       lost: false,
+      victimProfile: {
+        bodyType: 'adult_male',
+        pose: 'lying_side',
+        shirtColor: '#2563EB',
+        pantsColor: '#334155',
+        hairColor: '#1C1917',
+        skinColor: '#D6A278',
+        hairStyle: 'cap',
+        conscious: false,
+      },
     },
   ],
 };

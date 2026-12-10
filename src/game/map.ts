@@ -114,8 +114,13 @@ export function getStepApCost(
   let cost = 1;
 
   if (isCarrying) {
-    // Paramedic specialty or fast_extract perk moves efficiently while carrying
-    cost = ff.specialty === 'paramedic' || ff.perks?.includes('fast_extract') ? 1 : 2;
+    // Paramedic specialty or fast_extract/aph_rapid_evac perks move efficiently while carrying
+    cost =
+      ff.specialty === 'paramedic' ||
+      ff.perks?.includes('fast_extract') ||
+      ff.perks?.includes('aph_rapid_evac')
+        ? 1
+        : 2;
     // Cannot climb through windows while carrying a victim
     if (edge?.kind === 'window') return null;
   } else if (edge?.kind === 'window') {

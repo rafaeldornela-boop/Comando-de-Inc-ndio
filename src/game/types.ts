@@ -68,7 +68,52 @@ export type PropKind =
   | 'car_wreck'
   | 'electrical_box'
   | 'gas_pipe'
-  | 'desk';
+  | 'desk'
+  // Expanded low-poly architectural & room props
+  | 'fridge'
+  | 'dining_chair'
+  | 'nightstand'
+  | 'wardrobe'
+  | 'bookshelf'
+  | 'potted_plant'
+  | 'kitchen_counter'
+  | 'oven_industrial'
+  | 'bakery_fridge'
+  | 'cafe_table'
+  | 'flour_sacks'
+  | 'crate_stack'
+  | 'cash_register'
+  | 'forklift'
+  | 'pallet_crates'
+  | 'industrial_rack'
+  | 'drum_cluster'
+  | 'gas_cylinder_rack'
+  | 'transformer'
+  | 'pipe_manifold'
+  | 'workbench'
+  | 'kitchen_cabinet'
+  | 'chair'
+  | 'mailbox'
+  | 'trash_bin'
+  | 'parked_car'
+  | 'bakery_oven'
+  | 'display_case'
+  | 'hazard_barrier';
+
+/**
+ * Independent visual composition element placed inside a tactical tile.
+ * Decorative props NEVER block movement; gameplay blocking remains controlled strictly by logic.
+ */
+export interface PropPlacement {
+  kind: PropKind;
+  offsetX?: number;
+  offsetY?: number;
+  offsetZ?: number;
+  rotY?: number;
+  scale?: number;
+  variant?: number;
+  tintColor?: number;
+}
 
 export interface Tile {
   x: number;
@@ -111,8 +156,10 @@ export interface Tile {
   visible: boolean;
   /** Detectado recentemente por câmera térmica */
   thermalRevealed: boolean;
-  /** Mobília ou elemento interativo na cena 3D */
+  /** Elemento principal / interativo vinculado à lógica na cena 3D */
   prop?: PropKind;
+  /** Composição de múltiplos objetos decorativos independentes nesta célula (não bloqueiam movimento) */
+  decorProps?: PropPlacement[];
 }
 
 export type EquipmentKind =
@@ -122,7 +169,8 @@ export type EquipmentKind =
   | 'halligan'
   | 'scba'
   | 'thermal_camera'
-  | 'medkit';
+  | 'medkit'
+  | 'gas_detector';
 
 export interface EquipmentItem {
   id: string;
@@ -140,18 +188,60 @@ export type SpecialtyKind =
   | 'firefighting'
   | 'search_rescue'
   | 'breaching'
-  | 'paramedic';
+  | 'paramedic'
+  | 'hazmat';
+
+export type FirefighterClassId =
+  | 'combatente'
+  | 'busca_salvamento'
+  | 'salvamento_tecnico'
+  | 'aph'
+  | 'produtos_perigosos';
 
 export type FirefighterStatus = 'operational' | 'injured' | 'incapacitated';
 export type SquadTeam = 'alfa' | 'bravo';
 
 export type FirefighterPerkId =
+  // 6 Original General Skills (preserved)
   | 'veteran_hose'
   | 'iron_lungs'
   | 'risk_sense'
   | 'fast_extract'
   | 'rapid_breach'
-  | 'tactical_ap';
+  | 'tactical_ap'
+  // Combatente Class Tree
+  | 'comb_jet_control'
+  | 'comb_overhaul'
+  | 'comb_master_line'
+  // Busca e Salvamento Class Tree
+  | 'sr_smoke_vision'
+  | 'sr_thermal_sweep'
+  | 'sr_quick_locate'
+  // Salvamento Técnico Class Tree
+  | 'tech_forced_entry'
+  | 'tech_rubble_clear'
+  | 'tech_structural_read'
+  // APH Class Tree
+  | 'aph_triage'
+  | 'aph_field_stabilize'
+  | 'aph_rapid_evac'
+  // Produtos Perigosos Class Tree
+  | 'haz_detect'
+  | 'haz_containment'
+  | 'haz_suit_shield';
+
+export interface FirefighterActionMetrics {
+  firesReduced: number;
+  embersCleared: number;
+  containmentPlaced: number;
+  victimsLocated: number;
+  victimsRescued: number;
+  victimsStabilized: number;
+  hazardsIsolated: number;
+  accessesBreached: number;
+  rubbleCleared: number;
+  thermalScans: number;
+}
 
 export interface Firefighter {
   id: string;
@@ -159,6 +249,7 @@ export interface Firefighter {
   name: string;
   rank: string;
   callsign: string;
+  classId?: FirefighterClassId;
   archetype?: string;
   bio?: string;
   accentColor: string;
@@ -188,9 +279,35 @@ export interface Firefighter {
   carryingKind: 'victim' | 'firefighter' | null;
   /** Já usou apoio tático neste turno */
   usedSupportThisTurn: boolean;
+  /** Já recebeu bônus de PA por isolamento técnico neste turno */
+  usedHazBonusThisTurn?: boolean;
+  /** Contadores individuais de atuação nesta ocorrência para cálculo de XP individual */
+  actionMetrics?: FirefighterActionMetrics;
 }
 
 export type PoiKind = 'victim' | 'false_alarm';
+
+export type VictimBodyType = 'adult_male' | 'adult_female' | 'child';
+
+export type VictimPose =
+  | 'lying_back'
+  | 'lying_side'
+  | 'prone'
+  | 'seated_wall'
+  | 'collapsed_emergency'
+  | 'trapped_rubble';
+
+export interface VictimVisualProfile {
+  bodyType: VictimBodyType;
+  pose: VictimPose;
+  shirtColor: string | number;
+  pantsColor: string | number;
+  skinColor: string | number;
+  hairColor: string | number;
+  hairStyle: 'short' | 'long' | 'bun' | 'cap';
+  conscious?: boolean;
+  facingYaw?: number;
+}
 
 export interface PointOfInterest {
   id: string;
@@ -212,6 +329,8 @@ export interface PointOfInterest {
   rescued: boolean;
   /** Vítima perdida por fogo/fumaça */
   lost: boolean;
+  /** Perfil visual 3D individual (tipo corporal, pose, roupas) */
+  victimProfile?: VictimVisualProfile;
 }
 
 export type ActionMode =
@@ -262,12 +381,20 @@ export interface TurnEvent {
   severity: 'info' | 'warning' | 'critical';
 }
 
+export type ScenarioType =
+  | 'residencia'
+  | 'apartamento'
+  | 'comercial'
+  | 'galpao'
+  | 'industrial'
+  | 'gas';
+
 export interface MissionConfig {
   id: string;
   occurrenceCode?: string;
   title: string;
   subtitle: string;
-  scenarioType: 'residencia' | 'apartamento' | 'comercial' | 'galpao' | 'industrial' | 'gas';
+  scenarioType: ScenarioType;
   difficulty?: 'Moderada' | 'Alta' | 'Crítica';
   briefing: string;
   uncertaintyHint?: string;
@@ -289,6 +416,15 @@ export type OutcomeClassification =
   | 'Sucesso Parcial'
   | 'Falha Operacional';
 
+export interface IndividualXpEntry {
+  firefighterId: string;
+  name: string;
+  callsign?: string;
+  totalXp: number;
+  highlights: string[];
+  victimsRescued?: number;
+}
+
 export interface MissionOutcome {
   result: 'victory' | 'defeat';
   reason: string;
@@ -308,6 +444,7 @@ export interface MissionOutcome {
   neighborDamaged: boolean;
   hazardsIsolated: number;
   xpEarnedPerFirefighter: number;
+  individualXp?: Record<string, IndividualXpEntry>;
   decisionsSummary: string[];
 }
 

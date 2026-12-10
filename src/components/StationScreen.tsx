@@ -1,18 +1,32 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Award,
+  Check,
   Flame,
+  Hammer,
   HeartPulse,
+  Lock,
+  RadioTower,
   Shield,
   ShieldAlert,
   Sparkles,
   UserPlus,
   Users,
+  Radiation,
 } from 'lucide-react';
-import { CampaignState, PERK_CATALOG } from '../game/campaign';
+import { CampaignState } from '../game/campaign';
+import {
+  canUnlockSkill,
+  FIREFIGHTER_CLASS_LIST,
+  FIREFIGHTER_CLASSES,
+  getClassSkillTree,
+  getGeneralSkills,
+  SKILL_CATALOG,
+} from '../game/classes';
 import { MISSIONS } from '../game/missions';
-import { CommandGrade, FirefighterPerkId } from '../game/types';
+import { CommandGrade, FirefighterClassId, FirefighterPerkId } from '../game/types';
 
 interface StationScreenProps {
   campaign: CampaignState;
@@ -21,19 +35,11 @@ interface StationScreenProps {
   onToggleHardcore: () => void;
   onTreat: (ffId: string) => void;
   onTrain: (ffId: string) => void;
+  onChangeClass: (ffId: string, classId: FirefighterClassId) => void;
   onUnlockPerk: (ffId: string, perkId: FirefighterPerkId) => void;
   onRecruitKia: (ffId: string) => void;
   onReturnTitle: () => void;
 }
-
-const ALL_PERK_IDS: FirefighterPerkId[] = [
-  'veteran_hose',
-  'iron_lungs',
-  'risk_sense',
-  'fast_extract',
-  'rapid_breach',
-  'tactical_ap',
-];
 
 const GRADE_STYLE: Record<CommandGrade, string> = {
   S: 'border-amber-400/80 bg-amber-500/15 text-amber-300',
@@ -49,6 +55,21 @@ const DIFFICULTY_STYLE: Record<string, string> = {
   Crítica: 'text-red-300 border-red-500/40 bg-red-500/10',
 };
 
+function renderClassIcon(classId: FirefighterClassId, className = 'w-4 h-4') {
+  switch (classId) {
+    case 'combatente':
+      return <Flame className={className} />;
+    case 'busca_salvamento':
+      return <RadioTower className={className} />;
+    case 'salvamento_tecnico':
+      return <Hammer className={className} />;
+    case 'aph':
+      return <HeartPulse className={className} />;
+    case 'produtos_perigosos':
+      return <Radiation className={className} />;
+  }
+}
+
 export const StationScreen: React.FC<StationScreenProps> = ({
   campaign,
   activeMissionId,
@@ -56,11 +77,24 @@ export const StationScreen: React.FC<StationScreenProps> = ({
   onToggleHardcore,
   onTreat,
   onTrain,
+  onChangeClass,
   onUnlockPerk,
   onRecruitKia,
   onReturnTitle,
 }) => {
+  const [selectedMemberId, setSelectedMemberId] = useState<string>(
+    () => campaign.roster[0]?.id ?? 'ff_1',
+  );
+
   const hasUnfilledKia = campaign.roster.some((m) => m.kia);
+  const selectedMember =
+    campaign.roster.find((m) => m.id === selectedMemberId) ?? campaign.roster[0];
+  const selectedClassDef = FIREFIGHTER_CLASSES[selectedMember.classId];
+  const classSkillTree = getClassSkillTree(selectedMember.classId);
+  const generalSkills = getGeneralSkills();
+
+  const canAffordClassSwitch =
+    !campaign.trainingUsedThisCycle || campaign.reputation >= 15;
 
   return (
     <div
@@ -78,7 +112,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
               ESTAÇÃO 01 · QUARTEL DE COMANDO
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Central de despacho, gestão de guarnição e progressão operacional
+              Central de despacho, especialização por classes e árvores de evolução da guarnição
             </p>
           </div>
         </div>
@@ -129,9 +163,9 @@ export const StationScreen: React.FC<StationScreenProps> = ({
 
       {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 overflow-y-auto tactical-scroll px-4 sm:px-6 lg:px-8 py-5">
-        <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="max-w-[1440px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* LEFT: Quadro de Ocorrências (Despacho) */}
-          <section className="lg:col-span-7 flex flex-col gap-4" aria-label="Quadro de ocorrências">
+          <section className="lg:col-span-5 flex flex-col gap-4" aria-label="Quadro de ocorrências">
             <div className="flex items-baseline justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
                 <h2 className="font-display text-xl font-bold tracking-wide text-slate-100 flex items-center gap-2">
@@ -139,7 +173,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                   <span>QUADRO DE OCORRÊNCIAS ATIVAS</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Cada chamado traz riscos próprios e informações preliminares incompletas.
+                  Cada chamado possui cenário 3D, riscos próprios e informações preliminares.
                 </p>
               </div>
               <span className="font-mono-tabular text-xs text-slate-400">
@@ -166,7 +200,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                 return (
                   <article
                     key={config.id}
-                    className={`rounded-lg border p-4 sm:p-5 transition-colors ${
+                    className={`rounded-lg border p-4 transition-colors ${
                       isSelected
                         ? 'bg-[#141D29] border-slate-500/90'
                         : 'bg-[#111822] border-slate-800 hover:border-slate-600'
@@ -211,7 +245,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                       )}
                     </div>
 
-                    <p className="text-sm text-slate-300 leading-relaxed mb-3">
+                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-3">
                       {config.briefing}
                     </p>
 
@@ -229,7 +263,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                     )}
 
                     {config.uncertaintyHint && (
-                      <div className="text-xs text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-3 py-2 mb-4 flex items-start gap-2">
+                      <div className="text-xs text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-3 py-2 mb-3.5 flex items-start gap-2">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
                         <span>{config.uncertaintyHint}</span>
                       </div>
@@ -238,7 +272,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                     <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
                       <span className="text-xs text-slate-400">
                         {config.hasNeighborExposure
-                          ? 'Atenção: imóvel vizinho contíguo sob risco'
+                          ? 'Imóvel vizinho contíguo sob risco'
                           : 'Perímetro isolado na quadra'}
                       </span>
                       <button
@@ -246,7 +280,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                         data-testid={`dispatch-${config.id}`}
                         disabled={hasUnfilledKia}
                         onClick={() => onDispatchMission(config.id)}
-                        className={`px-5 py-2.5 rounded-md font-display text-base font-bold tracking-wide transition-colors whitespace-nowrap ${
+                        className={`px-4 py-2 rounded-md font-display text-base font-bold tracking-wide transition-colors whitespace-nowrap ${
                           hasUnfilledKia
                             ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
                             : 'bg-[#E5482E] hover:bg-[#DC3A20] text-white cursor-pointer'
@@ -261,8 +295,8 @@ export const StationScreen: React.FC<StationScreenProps> = ({
             </div>
           </section>
 
-          {/* RIGHT: Guarnição da Estação 01 + Diário */}
-          <section className="lg:col-span-5 flex flex-col gap-4" aria-label="Guarnição da estação">
+          {/* RIGHT: Guarnição + Classe & Árvore de Habilidades + Diário */}
+          <section className="lg:col-span-7 flex flex-col gap-4" aria-label="Guarnição da estação">
             <div className="flex items-baseline justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
                 <h2 className="font-display text-xl font-bold tracking-wide text-slate-100 flex items-center gap-2">
@@ -270,7 +304,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                   <span>GUARNIÇÃO DA ESTAÇÃO 01</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Evolução de experiência, especializações e recuperação médica entre missões.
+                  Selecione um bombeiro para definir sua classe operacional e evoluir sua árvore de habilidades.
                 </p>
               </div>
               <span className="font-mono-tabular text-[11px] text-slate-400">
@@ -278,73 +312,87 @@ export const StationScreen: React.FC<StationScreenProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col gap-3">
+            {/* 2x2 Selectable Roster Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {campaign.roster.map((member) => {
                 const xpTarget = member.level * 100;
                 const xpPct = Math.min(100, Math.round((member.xp / xpTarget) * 100));
-                const availablePerks = ALL_PERK_IDS.filter((p) => !member.perks.includes(p));
+                const isSelected = member.id === selectedMember.id;
+                const classDef = FIREFIGHTER_CLASSES[member.classId];
 
                 return (
                   <div
                     key={member.id}
                     data-testid={`roster-${member.id}`}
-                    className={`rounded-lg border p-3.5 ${
-                      member.kia
-                        ? 'bg-red-950/30 border-red-800/70'
-                        : member.injuryMissionsRemaining > 0
-                          ? 'bg-[#171B22] border-amber-700/60'
-                          : 'bg-[#121923] border-slate-800'
+                    onClick={() => setSelectedMemberId(member.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedMemberId(member.id);
+                      }
+                    }}
+                    className={`rounded-lg border p-3 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#162131] border-sky-400/90 ring-1 ring-sky-400/35'
+                        : member.kia
+                          ? 'bg-red-950/30 border-red-800/70 hover:border-red-600'
+                          : member.injuryMissionsRemaining > 0
+                            ? 'bg-[#171B22] border-amber-700/60 hover:border-amber-500/80'
+                            : 'bg-[#121923] border-slate-800 hover:border-slate-600'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="flex items-start gap-2 min-w-0">
                         <span
-                          className="w-2.5 h-9 rounded-xs shrink-0 mt-0.5"
-                          style={{ backgroundColor: member.kia ? '#EF4444' : member.accentColor }}
+                          className="w-2 h-8 rounded-xs shrink-0 mt-0.5"
+                          style={{ backgroundColor: member.kia ? '#EF4444' : classDef.accentColor }}
                           aria-hidden="true"
                         />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="font-display text-lg font-bold text-slate-100 leading-tight">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h3 className="font-display text-base font-bold text-slate-100 leading-tight truncate">
                               {member.name}
                             </h3>
                             <span className="font-mono-tabular text-[11px] font-semibold text-sky-300">
                               Nv.{member.level}
                             </span>
-                            <span className="font-mono-tabular text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                              {member.preferredSquad === 'alfa' ? 'Eq. Alfa' : 'Eq. Bravo'}
-                            </span>
                           </div>
-                          <div className="text-xs text-amber-300/90 font-medium">
-                            {member.archetype} · {member.specialtyLabel}
+                          <div className="text-[11px] text-amber-300/90 font-medium flex items-center gap-1 mt-0.5">
+                            {renderClassIcon(member.classId, 'w-3 h-3 shrink-0')}
+                            <span className="truncate">{classDef.name}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0">
+                      <div className="text-right shrink-0 flex flex-col items-end gap-0.5">
                         {member.kia ? (
-                          <span className="text-[11px] font-bold text-red-400">BAIXA (KIA)</span>
+                          <span className="text-[10px] font-bold text-red-400">BAIXA</span>
                         ) : member.injuryMissionsRemaining > 0 ? (
-                          <span className="text-[11px] font-bold text-amber-300">
+                          <span className="text-[10px] font-bold text-amber-300">
                             Ferido ({member.injuryMissionsRemaining}m)
                           </span>
                         ) : (
-                          <span className="text-[11px] font-semibold text-emerald-400">Apto</span>
+                          <span className="text-[10px] font-semibold text-emerald-400">Apto</span>
+                        )}
+                        {!member.kia && member.skillPoints > 0 && (
+                          <span className="font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-200">
+                            {member.skillPoints} pt(s)
+                          </span>
                         )}
                       </div>
                     </div>
 
-                    <p className="text-xs text-slate-400 leading-snug mt-2">{member.bio}</p>
-
-                    {/* XP Progress Bar */}
+                    {/* Compact XP Progress */}
                     {!member.kia && (
-                      <div className="mt-2.5">
-                        <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 mb-1">
+                      <div className="mt-2">
+                        <div className="flex items-center justify-between text-[10px] font-mono-tabular text-slate-400 mb-1">
                           <span data-testid={`xp-${member.id}`}>
                             XP {member.xp}/{xpTarget}
                           </span>
                           <span>
-                            {member.missionsCompleted} missões · {member.victimsRescued} resgates
+                            {member.missionsCompleted}m · {member.victimsRescued} resg. · {member.perks.length} hab.
                           </span>
                         </div>
                         <div className="h-1.5 w-full rounded bg-slate-800 overflow-hidden">
@@ -356,55 +404,18 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                       </div>
                     )}
 
-                    {/* Unlocked Perks */}
-                    {member.perks.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1.5">
-                        {member.perks.map((perkId) => (
-                          <span
-                            key={perkId}
-                            title={PERK_CATALOG[perkId].description}
-                            className="text-[11px] px-2 py-0.5 rounded bg-sky-950/50 border border-sky-700/60 text-sky-200"
-                          >
-                            {PERK_CATALOG[perkId].name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Skill Point Perk Picker */}
-                    {!member.kia && member.skillPoints > 0 && availablePerks.length > 0 && (
-                      <div className="mt-2.5 pt-2.5 border-t border-slate-800/80">
-                        <div className="text-[11px] font-semibold text-amber-300 mb-1.5 flex items-center gap-1">
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>
-                            {member.skillPoints} ponto(s) de especialização — escolha uma habilidade:
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {availablePerks.slice(0, 3).map((perkId) => (
-                            <button
-                              key={perkId}
-                              type="button"
-                              onClick={() => onUnlockPerk(member.id, perkId)}
-                              title={PERK_CATALOG[perkId].description}
-                              className="text-[11px] px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/60 text-amber-200 font-medium cursor-pointer transition-colors"
-                            >
-                              + {PERK_CATALOG[perkId].name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Station Actions for this Firefighter */}
-                    <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex flex-wrap items-center gap-2">
+                    {/* Quick Station Buttons */}
+                    <div
+                      className="mt-2.5 pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {member.kia ? (
                         <button
                           type="button"
                           onClick={() => onRecruitKia(member.id)}
-                          className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                         >
-                          <UserPlus className="w-3.5 h-3.5" />
+                          <UserPlus className="w-3 h-3" />
                           <span>Recrutar substituto</span>
                         </button>
                       ) : (
@@ -414,7 +425,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                             data-testid={`train-${member.id}`}
                             disabled={campaign.trainingUsedThisCycle}
                             onClick={() => onTrain(member.id)}
-                            className={`px-2.5 py-1 rounded border text-xs font-semibold transition-colors ${
+                            className={`px-2 py-1 rounded border text-[11px] font-semibold transition-colors ${
                               campaign.trainingUsedThisCycle
                                 ? 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
                                 : 'bg-[#192433] hover:bg-[#223145] border-slate-600 text-slate-100 cursor-pointer'
@@ -428,14 +439,14 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                               type="button"
                               disabled={campaign.reputation < 20}
                               onClick={() => onTreat(member.id)}
-                              className={`px-2.5 py-1 rounded border text-xs font-semibold flex items-center gap-1 transition-colors ${
+                              className={`px-2 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
                                 campaign.reputation < 20
                                   ? 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
                                   : 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-500/70 text-emerald-200 cursor-pointer'
                               }`}
                             >
-                              <HeartPulse className="w-3.5 h-3.5" />
-                              <span>Tratar (-20 prestígio)</span>
+                              <HeartPulse className="w-3 h-3" />
+                              <span>Tratar (-20)</span>
                             </button>
                           )}
                         </>
@@ -446,12 +457,295 @@ export const StationScreen: React.FC<StationScreenProps> = ({
               })}
             </div>
 
+            {/* Selected Firefighter Class Picker & Skill Tree Panel */}
+            {selectedMember && !selectedMember.kia && (
+              <div
+                data-testid="progression-panel"
+                className="rounded-lg border border-slate-700/90 bg-[#111824] p-4 flex flex-col gap-4"
+              >
+                {/* Firefighter Identity Header */}
+                <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-800">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs"
+                        style={{ backgroundColor: selectedClassDef.accentColor }}
+                        aria-hidden="true"
+                      />
+                      <h3 className="font-display text-lg font-bold text-slate-100 leading-none">
+                        {selectedMember.name} · {selectedClassDef.name}
+                      </h3>
+                      <span className="font-mono-tabular text-xs font-semibold text-sky-300">
+                        Nv.{selectedMember.level}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">{selectedMember.bio}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="px-2.5 py-1 rounded bg-[#182334] border border-slate-700 text-xs flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                      <span className="text-slate-300">Pontos:</span>
+                      <span
+                        data-testid="selected-skill-points"
+                        className="font-mono-tabular font-bold text-amber-300"
+                      >
+                        {selectedMember.skillPoints}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5-Class Selector */}
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <h4 className="font-display text-sm font-bold tracking-wide text-slate-200 uppercase">
+                      Especialização de Classe (5 Funções Operacionais)
+                    </h4>
+                    <span className="text-[11px] text-slate-400">
+                      {campaign.trainingUsedThisCycle
+                        ? 'Trocar classe custa 15 prestígio (mantém XP e habilidades)'
+                        : 'Trocar classe usa o treino do dia (mantém XP e habilidades)'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {FIREFIGHTER_CLASS_LIST.map((cls) => {
+                      const isActive = selectedMember.classId === cls.id;
+                      const disabled = !isActive && !canAffordClassSwitch;
+
+                      return (
+                        <button
+                          key={cls.id}
+                          type="button"
+                          data-testid={`class-btn-${cls.id}`}
+                          disabled={disabled}
+                          onClick={() => !isActive && onChangeClass(selectedMember.id, cls.id)}
+                          aria-pressed={isActive}
+                          className={`text-left p-2 rounded-md border transition-colors flex flex-col gap-1 ${
+                            isActive
+                              ? 'bg-[#19283B] border-sky-400 text-white'
+                              : disabled
+                                ? 'bg-[#0F151F] border-slate-800/80 text-slate-600 cursor-not-allowed'
+                                : 'bg-[#151D2B] border-slate-700/80 text-slate-300 hover:border-slate-500 hover:text-white cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span style={{ color: isActive ? cls.accentColor : undefined }}>
+                              {renderClassIcon(cls.id, 'w-3.5 h-3.5')}
+                            </span>
+                            {isActive && (
+                              <span className="text-[9px] font-mono-tabular uppercase font-bold text-sky-300">
+                                Ativa
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-display text-xs font-bold leading-tight">
+                            {cls.shortName}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Class Loadout & Passive Summary */}
+                  <div className="mt-2 rounded-md bg-[#0D131D] border border-slate-800/90 px-3 py-2 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+                    <div>
+                      <span className="font-semibold text-slate-100">{selectedClassDef.name}:</span>{' '}
+                      <span>{selectedClassDef.bonuses[0]}</span>
+                    </div>
+                    <div className="font-mono-tabular text-[11px] text-sky-300/90 shrink-0">
+                      Kit: {selectedClassDef.loadoutLabel}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Visual Class Skill Tree (Tier 1 -> Tier 2 -> Tier 3) */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h4 className="font-display text-sm font-bold tracking-wide text-slate-200 uppercase">
+                      Árvore de Evolução · {selectedClassDef.name}
+                    </h4>
+                    <span className="text-[11px] text-slate-400 font-mono-tabular">
+                      Nível 1 → Nível 2 → Nível 3
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 relative">
+                    {classSkillTree.map((node, index) => {
+                      const acquired = selectedMember.perks.includes(node.id);
+                      const check = canUnlockSkill(
+                        selectedMember.perks,
+                        selectedMember.skillPoints,
+                        selectedMember.classId,
+                        node.id,
+                      );
+
+                      return (
+                        <div key={node.id} className="relative flex flex-col">
+                          <div
+                            data-testid={`skill-node-${node.id}`}
+                            className={`flex-1 rounded-md border p-3 flex flex-col justify-between gap-2 transition-colors ${
+                              acquired
+                                ? 'bg-emerald-950/35 border-emerald-500/70'
+                                : check.ok
+                                  ? 'bg-[#172334] border-amber-500/70'
+                                  : 'bg-[#0F1520] border-slate-800/90 opacity-85'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-1 mb-1">
+                                <span className="font-mono-tabular text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  Nível {node.tier}
+                                </span>
+                                <span className="font-mono-tabular text-[10px] text-amber-300 font-semibold">
+                                  {node.cost} {node.cost === 1 ? 'pt' : 'pts'}
+                                </span>
+                              </div>
+                              <div className="font-display text-sm font-bold text-slate-100 leading-tight">
+                                {node.name}
+                              </div>
+                              <p className="text-[11px] text-slate-300 leading-snug mt-1">
+                                {node.effectSummary}
+                              </p>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-800/70">
+                              {acquired ? (
+                                <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Adquirida</span>
+                                </span>
+                              ) : check.ok ? (
+                                <button
+                                  type="button"
+                                  data-testid={`skill-btn-${node.id}`}
+                                  onClick={() => onUnlockPerk(selectedMember.id, node.id)}
+                                  className="w-full py-1 px-2 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/75 text-amber-200 text-[11px] font-bold cursor-pointer transition-colors"
+                                >
+                                  Desbloquear ({node.cost} pt{node.cost > 1 ? 's' : ''})
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-500 flex items-center gap-1">
+                                  <Lock className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">{check.reason ?? 'Bloqueada'}</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {index < classSkillTree.length - 1 && (
+                            <div
+                              aria-hidden="true"
+                              className="hidden sm:flex items-center justify-center absolute -right-2.5 top-1/2 -translate-y-1/2 z-10 w-3 text-slate-500"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* General Skills (All 6 Preserved) */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h4 className="font-display text-sm font-bold tracking-wide text-slate-200 uppercase">
+                      Habilidades Gerais da Corporação
+                    </h4>
+                    <span className="text-[11px] text-slate-400">
+                      Disponíveis para qualquer classe (1 pt cada)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {generalSkills.map((skill) => {
+                      const acquired = selectedMember.perks.includes(skill.id);
+                      const check = canUnlockSkill(
+                        selectedMember.perks,
+                        selectedMember.skillPoints,
+                        selectedMember.classId,
+                        skill.id,
+                      );
+
+                      return (
+                        <div
+                          key={skill.id}
+                          className={`rounded-md border px-2.5 py-2 flex flex-col justify-between gap-1.5 ${
+                            acquired
+                              ? 'bg-sky-950/35 border-sky-600/60'
+                              : check.ok
+                                ? 'bg-[#152030] border-slate-600'
+                                : 'bg-[#0E141E] border-slate-800/80'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-semibold text-slate-100 leading-tight">
+                                {skill.name}
+                              </span>
+                              {acquired && <Check className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+                            </div>
+                            <p className="text-[10px] text-slate-400 leading-snug mt-0.5">
+                              {skill.effectSummary}
+                            </p>
+                          </div>
+
+                          {!acquired && check.ok && (
+                            <button
+                              type="button"
+                              data-testid={`skill-btn-${skill.id}`}
+                              onClick={() => onUnlockPerk(selectedMember.id, skill.id)}
+                              className="w-full py-1 px-2 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/60 text-sky-200 text-[10px] font-bold cursor-pointer transition-colors"
+                            >
+                              + Adquirir (1 pt)
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Cross-Class Preserved Perks (if firefighter switched class after learning skills from another class) */}
+                {selectedMember.perks.some(
+                  (p) =>
+                    SKILL_CATALOG[p]?.category !== 'general' &&
+                    SKILL_CATALOG[p]?.category !== selectedMember.classId,
+                ) && (
+                  <div className="pt-2 border-t border-slate-800/80">
+                    <div className="text-[11px] font-semibold text-slate-400 mb-1.5">
+                      Habilidades preservadas de especializações anteriores:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedMember.perks
+                        .filter(
+                          (p) =>
+                            SKILL_CATALOG[p]?.category !== 'general' &&
+                            SKILL_CATALOG[p]?.category !== selectedMember.classId,
+                        )
+                        .map((perkId) => (
+                          <span
+                            key={perkId}
+                            title={SKILL_CATALOG[perkId].description}
+                            className="text-[11px] px-2 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-slate-200"
+                          >
+                            {SKILL_CATALOG[perkId].name}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Diário de Operações */}
             <div className="rounded-lg border border-slate-800 bg-[#101620] p-3.5">
               <h3 className="font-display text-sm font-bold tracking-wide text-slate-200 mb-2">
                 DIÁRIO DE OPERAÇÕES
               </h3>
-              <ul className="space-y-1.5 text-xs text-slate-400 max-h-36 overflow-y-auto tactical-scroll">
+              <ul className="space-y-1.5 text-xs text-slate-400 max-h-32 overflow-y-auto tactical-scroll">
                 {campaign.operationsLog.map((entry, idx) => (
                   <li
                     key={idx}

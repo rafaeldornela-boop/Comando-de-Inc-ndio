@@ -1,6 +1,15 @@
 import {
+  canUnlockSkill,
+  createEmptyActionMetrics,
+  createEquipmentForClass,
+  FIREFIGHTER_CLASSES,
+  inferClassIdFromLegacy,
+  SKILL_CATALOG,
+} from './classes';
+import {
   CommandGrade,
   Firefighter,
+  FirefighterClassId,
   FirefighterPerkId,
   SquadTeam,
   TacticalGameState,
@@ -12,38 +21,15 @@ export interface PerkDefinition {
   description: string;
 }
 
-export const PERK_CATALOG: Record<FirefighterPerkId, PerkDefinition> = {
-  veteran_hose: {
-    id: 'veteran_hose',
-    name: 'Jato de Contenção',
-    description: 'Combate com mangueira/extintor ganha +1 de poder de supressão e linha protegida dura 2 turnos.',
-  },
-  iron_lungs: {
-    id: 'iron_lungs',
-    name: 'Controle Respiratório',
-    description: 'Consumo de ar do EPR reduzido em 35% sob fumaça densa.',
-  },
-  risk_sense: {
-    id: 'risk_sense',
-    name: 'Leitura de Risco',
-    description: 'Resiste a choques elétricos e isola registros/quadros sem risco adicional.',
-  },
-  fast_extract: {
-    id: 'fast_extract',
-    name: 'Extração Ágil',
-    description: 'Transporta vítimas por apenas 1 PA por célula e estabiliza +15% vitalidade.',
-  },
-  rapid_breach: {
-    id: 'rapid_breach',
-    name: 'Entrada Forçada',
-    description: 'Arromba portas, rompe divisórias e remove escombros por 1 PA sem dano estrutural extra.',
-  },
-  tactical_ap: {
-    id: 'tactical_ap',
-    name: 'Condicionamento Elite',
-    description: 'Aumenta a reserva de ação operacional para 5 PA por turno.',
-  },
-};
+/**
+ * Backward-compatible catalog view including all 6 original general perks + 15 class-tree skills.
+ */
+export const PERK_CATALOG: Record<FirefighterPerkId, PerkDefinition> = Object.fromEntries(
+  Object.entries(SKILL_CATALOG).map(([k, v]) => [
+    k,
+    { id: v.id, name: v.name, description: v.description },
+  ]),
+) as Record<FirefighterPerkId, PerkDefinition>;
 
 export interface RosterMember {
   id: string;
@@ -51,6 +37,7 @@ export interface RosterMember {
   name: string;
   rank: string;
   callsign: string;
+  classId: FirefighterClassId;
   archetype: string;
   bio: string;
   accentColor: string;
@@ -76,6 +63,7 @@ export interface MissionHistoryEntry {
 }
 
 export interface CampaignState {
+  version?: number;
   day: number;
   reputation: number;
   hardcoreMode: boolean;
@@ -87,9 +75,11 @@ export interface CampaignState {
 
 const CAMPAIGN_STORAGE_KEY = 'comando_incendio_campaign_v2';
 const GRADE_ORDER: Record<CommandGrade, number> = { S: 5, A: 4, B: 3, C: 2, F: 1 };
+export const CLASS_CHANGE_REPUTATION_COST = 15;
 
 export function createInitialCampaignState(): CampaignState {
   return {
+    version: 3,
     day: 1,
     reputation: 100,
     hardcoreMode: false,
@@ -101,14 +91,15 @@ export function createInitialCampaignState(): CampaignState {
         name: 'Sgt. Marcos Silva',
         rank: 'Sargento',
         callsign: '1 · Marcos',
+        classId: 'combatente',
         archetype: 'Veterano de Combate',
         bio: '18 anos de linha de frente. Excepcional na mangueira e rescaldo, mas sente o desgaste físico em calor prolongado.',
         accentColor: '#38BDF8',
-        specialtyLabel: 'Combate a Incêndio',
+        specialtyLabel: FIREFIGHTER_CLASSES.combatente.name,
         preferredSquad: 'alfa',
         xp: 40,
         level: 1,
-        skillPoints: 0,
+        skillPoints: 1,
         perks: ['veteran_hose'],
         injuryMissionsRemaining: 0,
         kia: false,
@@ -121,14 +112,15 @@ export function createInitialCampaignState(): CampaignState {
         name: 'Cb. Helena Costa',
         rank: 'Cabo',
         callsign: '2 · Helena',
+        classId: 'busca_salvamento',
         archetype: 'Especialista em Salvamento',
         bio: 'Referência em busca sob visibilidade zero com câmera térmica e extração segura de moradores.',
         accentColor: '#F59E0B',
-        specialtyLabel: 'Busca e Salvamento',
+        specialtyLabel: FIREFIGHTER_CLASSES.busca_salvamento.name,
         preferredSquad: 'bravo',
         xp: 30,
         level: 1,
-        skillPoints: 0,
+        skillPoints: 1,
         perks: [],
         injuryMissionsRemaining: 0,
         kia: false,
@@ -141,14 +133,15 @@ export function createInitialCampaignState(): CampaignState {
         name: 'Sd. Rafael Moura',
         rank: 'Soldado',
         callsign: '3 · Rafael',
+        classId: 'salvamento_tecnico',
         archetype: 'Novato Vigoroso',
         bio: 'Recém-formado com ótimo preparo físico e coragem para arrombamentos, ainda ganhando experiência tática.',
         accentColor: '#F97316',
-        specialtyLabel: 'Intervenção e Arrombamento',
+        specialtyLabel: FIREFIGHTER_CLASSES.salvamento_tecnico.name,
         preferredSquad: 'alfa',
         xp: 0,
         level: 1,
-        skillPoints: 0,
+        skillPoints: 1,
         perks: ['rapid_breach'],
         injuryMissionsRemaining: 0,
         kia: false,
@@ -161,14 +154,15 @@ export function createInitialCampaignState(): CampaignState {
         name: 'Sd. Beatriz Lima',
         rank: 'Soldado',
         callsign: '4 · Beatriz',
+        classId: 'aph',
         archetype: 'Avaliadora de Riscos & APH',
         bio: 'Combina triagem médica em campo com leitura técnica de instalações elétricas, gás e colapsos.',
         accentColor: '#22C55E',
-        specialtyLabel: 'APH e Gestão de Riscos',
+        specialtyLabel: FIREFIGHTER_CLASSES.aph.name,
         preferredSquad: 'bravo',
         xp: 20,
         level: 1,
-        skillPoints: 0,
+        skillPoints: 1,
         perks: ['risk_sense'],
         injuryMissionsRemaining: 0,
         kia: false,
@@ -178,8 +172,75 @@ export function createInitialCampaignState(): CampaignState {
     ],
     completedMissions: {},
     operationsLog: [
-      'Estação 01 ativa. Guarnição pronta para despacho sob informações preliminares.',
+      'Estação 01 ativa. Defina a classe e as habilidades de cada bombeiro antes de despachar a guarnição.',
     ],
+  };
+}
+
+/**
+ * Safely migrates any v2 / pre-class saved CampaignState without erasing XP, perks, records, or roster state.
+ */
+export function migrateCampaignState(rawParsed: Partial<CampaignState> | null | undefined): CampaignState {
+  const fallback = createInitialCampaignState();
+  if (!rawParsed || typeof rawParsed !== 'object') return fallback;
+
+  const rawList = Array.isArray(rawParsed.roster) ? rawParsed.roster : [];
+
+  const migratedRoster: RosterMember[] = fallback.roster.map((def, idx) => {
+    const matched =
+      rawList.find((r) => (r as Partial<RosterMember>)?.id === def.id) ?? rawList[idx];
+    const rawItem = (matched ?? {}) as Partial<RosterMember> & { specialty?: string };
+    const validClassId: FirefighterClassId =
+      rawItem.classId && FIREFIGHTER_CLASSES[rawItem.classId]
+        ? rawItem.classId
+        : inferClassIdFromLegacy(
+            rawItem.specialtyLabel,
+            rawItem.specialty as Parameters<typeof inferClassIdFromLegacy>[1],
+            idx,
+          );
+    const classDef = FIREFIGHTER_CLASSES[validClassId];
+    const validPerks: FirefighterPerkId[] = Array.isArray(rawItem.perks)
+      ? rawItem.perks.filter((p): p is FirefighterPerkId => Boolean(SKILL_CATALOG[p as FirefighterPerkId]))
+      : [...def.perks];
+
+    return {
+      id: typeof rawItem.id === 'string' ? rawItem.id : def.id,
+      number: typeof rawItem.number === 'number' ? rawItem.number : def.number,
+      name: typeof rawItem.name === 'string' ? rawItem.name : def.name,
+      rank: typeof rawItem.rank === 'string' ? rawItem.rank : def.rank,
+      callsign: typeof rawItem.callsign === 'string' ? rawItem.callsign : def.callsign,
+      classId: validClassId,
+      archetype: typeof rawItem.archetype === 'string' ? rawItem.archetype : def.archetype,
+      bio: typeof rawItem.bio === 'string' ? rawItem.bio : def.bio,
+      accentColor: typeof rawItem.accentColor === 'string' ? rawItem.accentColor : def.accentColor,
+      specialtyLabel: classDef.name,
+      preferredSquad: rawItem.preferredSquad === 'bravo' ? 'bravo' : 'alfa',
+      xp: typeof rawItem.xp === 'number' && Number.isFinite(rawItem.xp) ? rawItem.xp : def.xp,
+      level: typeof rawItem.level === 'number' && rawItem.level >= 1 ? rawItem.level : def.level,
+      skillPoints: typeof rawItem.skillPoints === 'number' && rawItem.skillPoints >= 0 ? rawItem.skillPoints : def.skillPoints,
+      perks: validPerks,
+      injuryMissionsRemaining:
+        typeof rawItem.injuryMissionsRemaining === 'number' ? Math.max(0, rawItem.injuryMissionsRemaining) : 0,
+      kia: Boolean(rawItem.kia),
+      missionsCompleted: typeof rawItem.missionsCompleted === 'number' ? rawItem.missionsCompleted : 0,
+      victimsRescued: typeof rawItem.victimsRescued === 'number' ? rawItem.victimsRescued : 0,
+    };
+  });
+
+  return {
+    version: 3,
+    day: typeof rawParsed.day === 'number' ? rawParsed.day : fallback.day,
+    reputation: typeof rawParsed.reputation === 'number' ? rawParsed.reputation : fallback.reputation,
+    hardcoreMode: Boolean(rawParsed.hardcoreMode),
+    trainingUsedThisCycle: Boolean(rawParsed.trainingUsedThisCycle),
+    roster: migratedRoster,
+    completedMissions:
+      rawParsed.completedMissions && typeof rawParsed.completedMissions === 'object'
+        ? rawParsed.completedMissions
+        : {},
+    operationsLog: Array.isArray(rawParsed.operationsLog)
+      ? rawParsed.operationsLog.slice(0, 12)
+      : fallback.operationsLog,
   };
 }
 
@@ -189,19 +250,7 @@ export function loadCampaignState(): CampaignState {
     const raw = window.localStorage.getItem(CAMPAIGN_STORAGE_KEY);
     if (!raw) return createInitialCampaignState();
     const parsed = JSON.parse(raw) as Partial<CampaignState>;
-    const fallback = createInitialCampaignState();
-    return {
-      day: typeof parsed.day === 'number' ? parsed.day : fallback.day,
-      reputation: typeof parsed.reputation === 'number' ? parsed.reputation : fallback.reputation,
-      hardcoreMode: Boolean(parsed.hardcoreMode),
-      trainingUsedThisCycle: Boolean(parsed.trainingUsedThisCycle),
-      roster: Array.isArray(parsed.roster) && parsed.roster.length === 4 ? parsed.roster : fallback.roster,
-      completedMissions:
-        parsed.completedMissions && typeof parsed.completedMissions === 'object'
-          ? parsed.completedMissions
-          : {},
-      operationsLog: Array.isArray(parsed.operationsLog) ? parsed.operationsLog.slice(0, 12) : fallback.operationsLog,
-    };
+    return migrateCampaignState(parsed);
   } catch {
     return createInitialCampaignState();
   }
@@ -210,7 +259,7 @@ export function loadCampaignState(): CampaignState {
 export function saveCampaignState(campaign: CampaignState): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify(campaign));
+    window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify({ ...campaign, version: 3 }));
   } catch {
     // Ignore storage quota / privacy mode errors
   }
@@ -275,28 +324,78 @@ export function trainFirefighterAtStation(campaign: CampaignState, ffId: string)
   return next;
 }
 
+/**
+ * Re-qualifies a firefighter into another of the 5 operational classes at the Quartel.
+ * Uses the daily training slot if available, or 15 reputation for an extra certification.
+ * Never erases XP, level, skill points, or already-unlocked general/class perks.
+ */
+export function changeFirefighterClassAtStation(
+  campaign: CampaignState,
+  ffId: string,
+  newClassId: FirefighterClassId,
+): CampaignState {
+  const member = campaign.roster.find((r) => r.id === ffId);
+  const targetClass = FIREFIGHTER_CLASSES[newClassId];
+  if (!member || member.kia || !targetClass || member.classId === newClassId) {
+    return campaign;
+  }
+
+  const usesFreeTraining = !campaign.trainingUsedThisCycle;
+  if (!usesFreeTraining && campaign.reputation < CLASS_CHANGE_REPUTATION_COST) {
+    return campaign;
+  }
+
+  const next: CampaignState = {
+    ...campaign,
+    trainingUsedThisCycle: true,
+    reputation: usesFreeTraining
+      ? campaign.reputation
+      : campaign.reputation - CLASS_CHANGE_REPUTATION_COST,
+    roster: campaign.roster.map((r) =>
+      r.id === ffId
+        ? {
+            ...r,
+            classId: newClassId,
+            specialtyLabel: targetClass.name,
+          }
+        : r,
+    ),
+    operationsLog: [
+      `Dia ${campaign.day}: ${member.name} foi requalificado para a classe ${targetClass.name}${
+        usesFreeTraining ? ' (treinamento do ciclo).' : ` (-${CLASS_CHANGE_REPUTATION_COST} prestígio).`
+      }`,
+      ...campaign.operationsLog,
+    ].slice(0, 12),
+  };
+  saveCampaignState(next);
+  return next;
+}
+
 export function unlockPerkForFirefighter(
   campaign: CampaignState,
   ffId: string,
   perkId: FirefighterPerkId,
 ): CampaignState {
   const member = campaign.roster.find((r) => r.id === ffId);
-  if (!member || member.kia || member.skillPoints <= 0 || member.perks.includes(perkId)) {
-    return campaign;
-  }
+  if (!member || member.kia) return campaign;
+
+  const check = canUnlockSkill(member.perks, member.skillPoints, member.classId, perkId);
+  if (!check.ok) return campaign;
+
+  const skill = SKILL_CATALOG[perkId];
   const next: CampaignState = {
     ...campaign,
     roster: campaign.roster.map((r) =>
       r.id === ffId
         ? {
             ...r,
-            skillPoints: r.skillPoints - 1,
+            skillPoints: r.skillPoints - skill.cost,
             perks: [...r.perks, perkId],
           }
         : r,
     ),
     operationsLog: [
-      `Dia ${campaign.day}: ${member.name} desbloqueou a especialização "${PERK_CATALOG[perkId].name}".`,
+      `Dia ${campaign.day}: ${member.name} desbloqueou "${skill.name}" (-${skill.cost} pt).`,
       ...campaign.operationsLog,
     ].slice(0, 12),
   };
@@ -307,6 +406,7 @@ export function unlockPerkForFirefighter(
 export function recruitReplacementForKia(campaign: CampaignState, ffId: string): CampaignState {
   const member = campaign.roster.find((r) => r.id === ffId);
   if (!member || !member.kia) return campaign;
+  const classDef = FIREFIGHTER_CLASSES[member.classId] ?? FIREFIGHTER_CLASSES.combatente;
   const next: CampaignState = {
     ...campaign,
     roster: campaign.roster.map((r) =>
@@ -317,9 +417,10 @@ export function recruitReplacementForKia(campaign: CampaignState, ffId: string):
             callsign: `${r.number} · Recruta`,
             archetype: 'Substituto de Emergência',
             bio: 'Recém-integrado à Estação 01 para recompor a guarnição após perda em serviço.',
+            specialtyLabel: classDef.name,
             xp: 0,
             level: 1,
-            skillPoints: 0,
+            skillPoints: 1,
             perks: [],
             injuryMissionsRemaining: 0,
             kia: false,
@@ -338,7 +439,8 @@ export function recruitReplacementForKia(campaign: CampaignState, ffId: string):
 }
 
 /**
- * Hydrates a fresh mission's firefighters with campaign XP, level, perks, squad, and persistent injuries.
+ * Hydrates a fresh mission's firefighters with their chosen Quartel class, equipment loadout,
+ * XP, level, perks, squad, and persistent injuries.
  */
 export function applyRosterToMissionFirefighters(
   baseFirefighters: Firefighter[],
@@ -346,8 +448,9 @@ export function applyRosterToMissionFirefighters(
 ): Firefighter[] {
   return baseFirefighters.map((ff) => {
     const member = campaign.roster.find((r) => r.id === ff.id);
-    if (!member) return ff;
+    if (!member) return { ...ff, actionMetrics: createEmptyActionMetrics() };
 
+    const classDef = FIREFIGHTER_CLASSES[member.classId] ?? FIREFIGHTER_CLASSES.combatente;
     const hasExtraAp = member.perks.includes('tactical_ap');
     const isInjured = member.injuryMissionsRemaining > 0;
     const baseMaxAp = hasExtraAp ? 5 : ff.maxAp;
@@ -357,23 +460,29 @@ export function applyRosterToMissionFirefighters(
       ...ff,
       name: member.name,
       callsign: member.callsign,
+      classId: classDef.id,
       archetype: member.archetype,
       bio: member.bio,
+      specialty: classDef.specialty,
+      specialtyLabel: classDef.name,
+      specialtyDesc: classDef.description,
       squad: member.preferredSquad,
       xp: member.xp,
       level: member.level,
       perks: [...member.perks],
+      equipment: createEquipmentForClass(classDef.id, member.number, member.perks),
       health: isInjured ? 70 : 100,
       status: isInjured ? 'injured' : 'operational',
       maxAp: finalMaxAp,
       ap: finalMaxAp,
+      actionMetrics: createEmptyActionMetrics(),
     };
   });
 }
 
 /**
- * Applies post-mission consequences (XP, level-ups, persistent injuries, hardcore loss, reputation, records)
- * to the persistent CampaignState.
+ * Applies post-mission consequences (individualized XP, level-ups, persistent injuries,
+ * hardcore loss, reputation, records) to the persistent CampaignState.
  */
 export function applyMissionOutcomeToCampaign(
   campaign: CampaignState,
@@ -411,7 +520,8 @@ export function applyMissionOutcomeToCampaign(
       injury = Math.max(injury, 1);
     }
 
-    let xp = member.xp + (kia ? 0 : outcome.xpEarnedPerFirefighter);
+    const earnedXp = outcome.individualXp?.[member.id]?.totalXp ?? outcome.xpEarnedPerFirefighter;
+    let xp = member.xp + (kia ? 0 : earnedXp);
     let level = member.level;
     let skillPoints = member.skillPoints;
     while (xp >= level * 100) {
@@ -419,6 +529,8 @@ export function applyMissionOutcomeToCampaign(
       level += 1;
       skillPoints += 1;
     }
+
+    const individualRescues = unit.actionMetrics?.victimsRescued ?? 0;
 
     return {
       ...member,
@@ -428,7 +540,7 @@ export function applyMissionOutcomeToCampaign(
       injuryMissionsRemaining: injury,
       kia,
       missionsCompleted: member.missionsCompleted + (outcome.result === 'victory' ? 1 : 0),
-      victimsRescued: member.victimsRescued + outcome.victimsRescued,
+      victimsRescued: member.victimsRescued + individualRescues,
     };
   });
 
@@ -450,6 +562,7 @@ export function applyMissionOutcomeToCampaign(
 
   const next: CampaignState = {
     ...campaign,
+    version: 3,
     day: campaign.day + 1,
     reputation: Math.max(0, campaign.reputation + repDelta),
     trainingUsedThisCycle: false,

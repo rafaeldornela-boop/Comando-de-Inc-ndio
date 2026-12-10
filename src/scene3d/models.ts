@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { Firefighter, Tile } from '../game/types';
+import { Firefighter, PointOfInterest, Tile } from '../game/types';
+import { createPropModel } from './props';
 import { createLabelSprite } from './textures';
+import { ArticulatedVictimVisual, createArticulatedVictimModel } from './victims';
 
 /**
  * Helper: creates a mesh with shadow flags and adds it to parent.
@@ -32,6 +34,7 @@ export function createFirefighterModel(
 ): {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  carriedVictimMount: THREE.Group;
   selectionRing: THREE.Mesh;
   carryIndicator: THREE.Mesh;
   badge: THREE.Sprite;
@@ -39,6 +42,9 @@ export function createFirefighterModel(
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
+  const carriedVictimMount = new THREE.Group();
+  carriedVictimMount.position.set(0, 0.84, -0.05);
+  bodyGroup.add(carriedVictimMount);
 
   // Soft radial contact shadow flush on floor
   const shadowMesh = new THREE.Mesh(
@@ -137,8 +143,12 @@ export function createFirefighterModel(
   } else if (ff.specialty === 'search_rescue') {
     // Thermal Camera
     addPart(bodyGroup, new THREE.BoxGeometry(0.12, 0.12, 0.16), new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.3, metalness: 0.4 }), [0.26, 0.52, 0.24]);
+  } else if (ff.specialty === 'hazmat') {
+    // Multigas Detector & Hazmat chemical canister
+    addPart(bodyGroup, new THREE.BoxGeometry(0.11, 0.14, 0.08), new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.32, metalness: 0.35 }), [0.26, 0.52, 0.22]);
+    addPart(bodyGroup, new THREE.CylinderGeometry(0.014, 0.014, 0.14, 6), toolMetal, [0.26, 0.62, 0.22]);
   } else {
-    // Medkit / Extinguisher
+    // Medkit / APH bag
     addPart(bodyGroup, new THREE.BoxGeometry(0.18, 0.14, 0.1), toolRed, [0.28, 0.45, 0.2]);
   }
 
@@ -173,7 +183,7 @@ export function createFirefighterModel(
   (badge.material as THREE.SpriteMaterial).depthTest = false;
   root.add(badge);
 
-  return { root, bodyGroup, selectionRing, carryIndicator, badge };
+  return { root, bodyGroup, carriedVictimMount, selectionRing, carryIndicator, badge };
 }
 
 /**
@@ -274,173 +284,22 @@ export function createFireTruckModel(contactShadowTex: THREE.Texture): {
 }
 
 /**
- * Composite 3–5 part 3D furniture & hazard props grounded flush at y = 0.
+ * Delegates to the expanded procedural prop library.
  */
 export function createFurniturePropModel(prop: NonNullable<Tile['prop']>): THREE.Group | null {
-  if (prop === 'truck') return null; // Truck is built separately as hero vehicle
-  const g = new THREE.Group();
-
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.78, metalness: 0.05 });
-  const fabricMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9, metalness: 0.02 });
-  const creamMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.85, metalness: 0.02 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.3, metalness: 0.75 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.3 });
-
-  switch (prop) {
-    case 'stove': {
-      addPart(g, new THREE.BoxGeometry(0.68, 0.66, 0.64), metalMat, [0, 0.33, 0]);
-      addPart(g, new THREE.BoxGeometry(0.56, 0.34, 0.04), darkMat, [0, 0.28, 0.32], undefined, false);
-      addPart(g, new THREE.BoxGeometry(0.68, 0.16, 0.08), metalMat, [0, 0.72, -0.28]);
-      for (const [bx, bz] of [[-0.17, -0.14], [0.17, -0.14], [-0.17, 0.14], [0.17, 0.14]]) {
-        addPart(g, new THREE.CylinderGeometry(0.08, 0.09, 0.03, 12), darkMat, [bx, 0.675, bz], undefined, false);
-      }
-      break;
-    }
-    case 'sofa': {
-      addPart(g, new THREE.BoxGeometry(0.42, 0.24, 0.84), fabricMat, [-0.18, 0.14, 0]);
-      addPart(g, new THREE.BoxGeometry(0.14, 0.44, 0.84), fabricMat, [-0.34, 0.32, 0]);
-      addPart(g, new THREE.BoxGeometry(0.44, 0.32, 0.1), fabricMat, [-0.18, 0.24, -0.39]);
-      addPart(g, new THREE.BoxGeometry(0.44, 0.32, 0.1), fabricMat, [-0.18, 0.24, 0.39]);
-      break;
-    }
-    case 'table': {
-      addPart(g, new THREE.BoxGeometry(0.68, 0.06, 0.56), woodMat, [0, 0.42, 0]);
-      for (const [lx, lz] of [[-0.28, -0.22], [0.28, -0.22], [-0.28, 0.22], [0.28, 0.22]]) {
-        addPart(g, new THREE.BoxGeometry(0.06, 0.42, 0.06), woodMat, [lx, 0.21, lz]);
-      }
-      break;
-    }
-    case 'tv': {
-      addPart(g, new THREE.BoxGeometry(0.76, 0.26, 0.22), woodMat, [0, 0.13, -0.3]);
-      addPart(g, new THREE.BoxGeometry(0.64, 0.36, 0.05), darkMat, [0, 0.46, -0.32]);
-      addPart(g, new THREE.BoxGeometry(0.12, 0.08, 0.1), metalMat, [0, 0.28, -0.32]);
-      break;
-    }
-    case 'bed_double': {
-      addPart(g, new THREE.BoxGeometry(0.84, 0.2, 0.82), woodMat, [0, 0.12, 0]);
-      addPart(g, new THREE.BoxGeometry(0.78, 0.16, 0.76), creamMat, [0, 0.28, 0]);
-      addPart(g, new THREE.BoxGeometry(0.84, 0.48, 0.08), woodMat, [0, 0.26, -0.4]);
-      addPart(g, new THREE.BoxGeometry(0.3, 0.09, 0.18), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9 }), [-0.2, 0.4, -0.24]);
-      addPart(g, new THREE.BoxGeometry(0.3, 0.09, 0.18), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9 }), [0.2, 0.4, -0.24]);
-      break;
-    }
-    case 'bed_single': {
-      addPart(g, new THREE.BoxGeometry(0.58, 0.18, 0.82), woodMat, [0.1, 0.11, 0]);
-      addPart(g, new THREE.BoxGeometry(0.52, 0.14, 0.76), new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.88 }), [0.1, 0.25, 0]);
-      addPart(g, new THREE.BoxGeometry(0.58, 0.44, 0.07), woodMat, [0.1, 0.24, -0.4]);
-      addPart(g, new THREE.BoxGeometry(0.36, 0.08, 0.18), creamMat, [0.1, 0.35, -0.24]);
-      break;
-    }
-    case 'sink': {
-      addPart(g, new THREE.BoxGeometry(0.52, 0.52, 0.42), woodMat, [0, 0.26, -0.22]);
-      addPart(g, new THREE.CylinderGeometry(0.18, 0.14, 0.1, 14), creamMat, [0, 0.56, -0.2]);
-      addPart(g, new THREE.BoxGeometry(0.05, 0.14, 0.08), metalMat, [0, 0.64, -0.34]);
-      break;
-    }
-    case 'barrel': {
-      const hazardOrange = new THREE.MeshStandardMaterial({
-        color: 0xd97706,
-        roughness: 0.4,
-        metalness: 0.45,
-      });
-      const hazardBand = new THREE.MeshStandardMaterial({
-        color: 0xfef08a,
-        emissive: 0xb45309,
-        emissiveIntensity: 0.3,
-        roughness: 0.35,
-      });
-      addPart(g, new THREE.CylinderGeometry(0.24, 0.24, 0.64, 14), hazardOrange, [0, 0.32, 0]);
-      addPart(g, new THREE.CylinderGeometry(0.255, 0.255, 0.1, 14), hazardBand, [0, 0.46, 0]);
-      addPart(g, new THREE.CylinderGeometry(0.255, 0.255, 0.06, 14), darkMat, [0, 0.14, 0]);
-      addPart(g, new THREE.CylinderGeometry(0.05, 0.05, 0.07, 8), metalMat, [0.08, 0.66, 0]);
-      break;
-    }
-    case 'counter': {
-      // Bakery/shop display counter with glass top & warm trays
-      const glassMat = new THREE.MeshStandardMaterial({
-        color: 0xbae6fd,
-        transparent: true,
-        opacity: 0.45,
-        roughness: 0.15,
-      });
-      const breadMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.8 });
-      addPart(g, new THREE.BoxGeometry(0.84, 0.44, 0.54), woodMat, [0, 0.22, 0]);
-      addPart(g, new THREE.BoxGeometry(0.82, 0.28, 0.5), glassMat, [0, 0.58, 0], undefined, false);
-      addPart(g, new THREE.BoxGeometry(0.26, 0.08, 0.24), breadMat, [-0.22, 0.48, 0], undefined, false);
-      addPart(g, new THREE.BoxGeometry(0.26, 0.08, 0.24), breadMat, [0.22, 0.48, 0], undefined, false);
-      break;
-    }
-    case 'shelf': {
-      // Storage rack with stacked cartons
-      const cartonMat = new THREE.MeshStandardMaterial({ color: 0xa16207, roughness: 0.85 });
-      for (const [sx, sz] of [[-0.36, -0.22], [0.36, -0.22], [-0.36, 0.22], [0.36, 0.22]]) {
-        addPart(g, new THREE.BoxGeometry(0.05, 0.92, 0.05), darkMat, [sx, 0.46, sz]);
-      }
-      addPart(g, new THREE.BoxGeometry(0.78, 0.04, 0.48), metalMat, [0, 0.34, 0]);
-      addPart(g, new THREE.BoxGeometry(0.78, 0.04, 0.48), metalMat, [0, 0.72, 0]);
-      addPart(g, new THREE.BoxGeometry(0.26, 0.22, 0.28), cartonMat, [-0.18, 0.47, 0]);
-      addPart(g, new THREE.BoxGeometry(0.24, 0.2, 0.26), cartonMat, [0.18, 0.84, 0]);
-      break;
-    }
-    case 'chemical_tank': {
-      // Industrial pressurized chemical tank with hazard stripes
-      const tankYellow = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.32, metalness: 0.55 });
-      const pipeRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.5 });
-      addPart(g, new THREE.CylinderGeometry(0.32, 0.32, 0.78, 16), tankYellow, [0, 0.42, 0]);
-      addPart(g, new THREE.CylinderGeometry(0.335, 0.335, 0.12, 16), darkMat, [0, 0.48, 0]);
-      addPart(g, new THREE.SphereGeometry(0.31, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2), tankYellow, [0, 0.8, 0]);
-      addPart(g, new THREE.CylinderGeometry(0.06, 0.06, 0.18, 10), pipeRed, [0, 1.05, 0]);
-      break;
-    }
-    case 'car_wreck': {
-      // Blocking civilian sedan in side lane
-      const carBody = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.42, metalness: 0.55 });
-      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
-      addPart(g, new THREE.BoxGeometry(0.86, 0.32, 0.56), carBody, [0, 0.26, 0]);
-      addPart(g, new THREE.BoxGeometry(0.46, 0.24, 0.48), carBody, [-0.04, 0.52, 0]);
-      for (const [wx, wz] of [[-0.26, 0.28], [0.26, 0.28], [-0.26, -0.28], [0.26, -0.28]]) {
-        addPart(g, new THREE.CylinderGeometry(0.12, 0.12, 0.08, 12), wheelMat, [wx, 0.12, wz], [Math.PI / 2, 0, 0], false);
-      }
-      break;
-    }
-    case 'electrical_box': {
-      // Industrial wall/floor circuit breaker box with glowing yellow caution panel
-      const panelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.4, metalness: 0.65 });
-      const boltMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, toneMapped: false });
-      addPart(g, new THREE.BoxGeometry(0.36, 0.78, 0.26), panelMat, [0, 0.39, 0]);
-      addPart(g, new THREE.BoxGeometry(0.2, 0.22, 0.04), boltMat, [0, 0.52, 0.135], undefined, false);
-      addPart(g, new THREE.BoxGeometry(0.18, 0.06, 0.06), darkMat, [0, 0.28, 0.14], undefined, false);
-      break;
-    }
-    case 'gas_pipe': {
-      // Pressurized gas manifold with red shutoff valve wheel
-      const pipeYellow = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.5 });
-      const valveRed = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.3, metalness: 0.4 });
-      addPart(g, new THREE.CylinderGeometry(0.08, 0.08, 0.76, 12), pipeYellow, [-0.14, 0.38, 0]);
-      addPart(g, new THREE.CylinderGeometry(0.08, 0.08, 0.56, 12), pipeYellow, [0.14, 0.28, 0]);
-      addPart(g, new THREE.BoxGeometry(0.36, 0.1, 0.1), pipeYellow, [0, 0.58, 0]);
-      addPart(g, new THREE.TorusGeometry(0.14, 0.032, 8, 16), valveRed, [0, 0.74, 0.08]);
-      break;
-    }
-    case 'desk': {
-      addPart(g, new THREE.BoxGeometry(0.76, 0.06, 0.46), woodMat, [0, 0.44, 0]);
-      addPart(g, new THREE.BoxGeometry(0.12, 0.44, 0.42), woodMat, [-0.3, 0.22, 0]);
-      addPart(g, new THREE.BoxGeometry(0.12, 0.44, 0.42), woodMat, [0.3, 0.22, 0]);
-      addPart(g, new THREE.BoxGeometry(0.32, 0.24, 0.04), darkMat, [0, 0.6, -0.1]);
-      break;
-    }
-  }
-  return g;
+  return createPropModel(prop);
 }
 
 /**
- * Composite 3D Victim / POI group (switches smoothly between ? beacon, thermal signature, and revealed victim).
+ * Composite 3D Victim / POI group (switches smoothly between ? beacon, thermal signature,
+ * and articulated low-poly human victim with pose & condition indicators).
  */
-export function createPoi3DModel(): {
+export function createPoi3DModel(poi?: PointOfInterest): {
   root: THREE.Group;
   unknownBeacon: THREE.Group;
   thermalBeacon: THREE.Group;
   victimGroup: THREE.Group;
+  articulatedVictim: ArticulatedVictimVisual;
   statusRing: THREE.Mesh;
 } {
   const root = new THREE.Group();
@@ -496,24 +355,21 @@ export function createPoi3DModel(): {
   thermalBeacon.visible = false;
   root.add(thermalBeacon);
 
-  // Revealed civilian victim (grounded composite figure)
+  // Revealed articulated civilian victim (adult male / adult female / child + 6 poses)
   const victimGroup = new THREE.Group();
-  const clothMat = new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.82, metalness: 0.04 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b494, roughness: 0.7, metalness: 0.04 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85, metalness: 0.04 });
-  // Seated / crouched injured civilian
-  addPart(victimGroup, new THREE.CylinderGeometry(0.14, 0.16, 0.26, 10), pantsMat, [0, 0.13, 0.04]);
-  addPart(victimGroup, new THREE.CylinderGeometry(0.13, 0.15, 0.28, 10), clothMat, [0, 0.34, 0], [0.22, 0, 0]);
-  addPart(victimGroup, new THREE.SphereGeometry(0.12, 12, 10), skinMat, [0, 0.56, 0.05]);
-  const vBadge = createLabelSprite('VÍTIMA', {
+  const articulatedVictim = createArticulatedVictimModel(poi?.victimProfile);
+  victimGroup.add(articulatedVictim.group);
+
+  const shortName = poi?.name ? poi.name.split('(')[0].trim().toUpperCase() : 'VÍTIMA';
+  const vBadge = createLabelSprite(shortName, {
     bg: 'rgba(120, 53, 15, 0.92)',
     border: '#FBBF24',
     color: '#FEF3C7',
-    fontSize: 28,
-    width: 160,
-    height: 48,
-    scaleX: 0.8,
-    scaleY: 0.24,
+    fontSize: 26,
+    width: 210,
+    height: 46,
+    scaleX: 0.92,
+    scaleY: 0.22,
   });
   vBadge.position.set(0, 1.02, 0);
   victimGroup.add(vBadge);
@@ -521,7 +377,7 @@ export function createPoi3DModel(): {
   root.add(victimGroup);
 
   const statusRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.28, 0.37, 24),
+    new THREE.RingGeometry(0.3, 0.39, 24),
     new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false }),
   );
   statusRing.rotation.x = -Math.PI / 2;
@@ -529,7 +385,7 @@ export function createPoi3DModel(): {
   statusRing.visible = false;
   root.add(statusRing);
 
-  return { root, unknownBeacon, thermalBeacon, victimGroup, statusRing };
+  return { root, unknownBeacon, thermalBeacon, victimGroup, articulatedVictim, statusRing };
 }
 
 /**

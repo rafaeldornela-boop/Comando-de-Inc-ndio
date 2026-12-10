@@ -20,11 +20,14 @@ import {
 } from './actions';
 import {
   applyMissionOutcomeToCampaign,
+  changeFirefighterClassAtStation,
   createInitialCampaignState,
+  migrateCampaignState,
   trainFirefighterAtStation,
   treatFirefighterAtStation,
   unlockPerkForFirefighter,
 } from './campaign';
+import { canUnlockSkill, FIREFIGHTER_CLASS_LIST } from './classes';
 import { countActiveFires, createInitialMissionState, endPlayerTurn, evaluateMissionOutcome } from './engine';
 import { computeReachableTiles, edgeKey, posEqual } from './map';
 import {
@@ -358,4 +361,185 @@ test('Quartel campaign progression awards XP, unlocks perks, and tracks persiste
   const nextMission = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing', camp);
   assert.equal(nextMission.firefighters[0].maxAp, 5);
 });
+
+test('5 firefighter classes switch cleanly at Quartel, apply loadouts, and preserve XP/perks', () => {
+  assert.equal(FIREFIGHTER_CLASS_LIST.length, 5);
+
+  let camp = createInitialCampaignState();
+  // Train Helena (+50 XP) and unlock Tier 1 Busca e Salvamento perk before changing class
+  camp = trainFirefighterAtStation(camp, 'ff_2');
+  camp.roster = camp.roster.map((r) =>
+    r.id === 'ff_2' ? { ...r, skillPoints: 2 } : r,
+  );
+  camp = unlockPerkForFirefighter(camp, 'ff_2', 'sr_smoke_vision');
+  assert.ok(camp.roster.find((r) => r.id === 'ff_2')!.perks.includes('sr_smoke_vision'));
+
+  // Switch Helena to Produtos Perigosos (training already used, costs 15 prestige)
+  const repBefore = camp.reputation;
+  camp = changeFirefighterClassAtStation(camp, 'ff_2', 'produtos_perigosos');
+  const helena = camp.roster.find((r) => r.id === 'ff_2')!;
+  assert.equal(helena.classId, 'produtos_perigosos');
+  assert.equal(helena.xp, 80); // 30 initial + 50 training preserved
+  assert.ok(helena.perks.includes('sr_smoke_vision')); // Unlocked perk preserved
+  assert.equal(camp.reputation, repBefore - 15);
+
+  // Hydrating next mission gives Helena the HazMat kit (gas_detector + extinguisher + scba)
+  const mission = createInitialMissionState(MISSION_DEPOSITO_VERTICE, 'playing', camp);
+  const helenaInField = mission.firefighters.find((f) => f.id === 'ff_2')!;
+  assert.equal(helenaInField.classId, 'produtos_perigosos');
+  assert.equal(helenaInField.specialty, 'hazmat');
+  assert.ok(helenaInField.equipment.some((e) => e.kind === 'gas_detector'));
+});
+
+test('class skill trees enforce tier prerequisites and apply concrete tactical effects', () => {
+  // Cannot unlock Tier 2 before Tier 1
+  const blockedTier2 = canUnlockSkill(['veteran_hose'], 3, 'combatente', 'comb_overhaul');
+  assert.equal(blockedTier2.ok, false);
+
+  // Cannot unlock another class skill
+  const wrongClass = canUnlockSkill([], 3, 'combatente', 'haz_detect');
+  assert.equal(wrongClass.ok, false);
+
+  // Can unlock Tier 1 -> Tier 2 -> Tier 3 in order
+  let camp = createInitialCampaignState();
+  camp.roster = camp.roster.map((r) =>
+    r.id === 'ff_1' ? { ...r, skillPoints: 4 } : r,
+  );
+  camp = unlockPerkForFirefighter(camp, 'ff_1', 'comb_jet_control');
+  camp = unlockPerkForFirefighter(camp, 'ff_1', 'comb_overhaul');
+  camp = unlockPerkForFirefighter(camp, 'ff_1', 'comb_master_line');
+  const marcosRoster = camp.roster.find((r) => r.id === 'ff_1')!;
+  assert.ok(marcosRoster.perks.includes('comb_jet_control'));
+  assert.ok(marcosRoster.perks.includes('comb_overhaul'));
+  assert.ok(marcosRoster.perks.includes('comb_master_line'));
+  assert.equal(marcosRoster.skillPoints, 0);
+
+  // Concrete effect 1: comb_jet_control extends hose range to 3 tiles in open living room (2,5 -> 5,5)
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp);
+  state.firefighters[0].pos = { x: 2, y: 5 };
+  state.tiles[5][5].fire = 2;
+  state.tiles[5][3].fire = 0;
+  state.tiles[5][4].fire = 0;
+  const longHose = performFightFire(state, 'ff_1', { x: 5, y: 5 }, 'hose');
+  assert.equal(longHose.ok, true);
+  assert.equal(longHose.state.tiles[5][5].fire, 0);
+  // comb_overhaul prevents embers
+  assert.equal(longHose.state.tiles[5][5].ember, false);
+
+  // Concrete effect 2: sr_quick_locate reveals victims immediately on thermal scan
+  const scanState = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  scanState.firefighters[1].perks = ['sr_smoke_vision', 'sr_thermal_sweep', 'sr_quick_locate'];
+  scanState.firefighters[1].pos = { x: 6, y: 5 };
+  const scanRes = performThermalScan(scanState, 'ff_2', { x: 7, y: 5 });
+  assert.equal(scanRes.ok, true);
+  assert.equal(scanRes.state.pois.find((p) => p.id === 'poi_victim_1')!.revealed, true);
+
+  // Concrete effect 3: haz_containment isolates gas valve at range 2, purges room gas, and grants +1 AP
+  const hazState = createInitialMissionState(MISSION_DEPOSITO_VERTICE, 'playing');
+  hazState.firefighters[0].classId = 'produtos_perigosos';
+  hazState.firefighters[0].specialty = 'hazmat';
+  hazState.firefighters[0].perks = ['haz_detect', 'haz_containment'];
+  hazState.firefighters[0].pos = { x: 3, y: 1 }; // 2 tiles west of gas valve at (5,1) inside same boiler room
+  const apBefore = hazState.firefighters[0].ap;
+  const isoRes = performIsolate(hazState, 'ff_1', { x: 5, y: 1 });
+  assert.equal(isoRes.ok, true);
+  assert.equal(isoRes.state.tiles[1][5].gasValveClosed, true);
+  assert.equal(isoRes.state.tiles[2][5].gas, 0); // Entire room gas purged!
+  assert.equal(isoRes.state.firefighters[0].ap, apBefore); // -1 AP + 1 bonus AP
+});
+
+test('individualized XP rewards active firefighters more than passive teammates', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  // Marcos actively extinguishes fire, while Beatriz stays passive
+  state.firefighters[0].pos = { x: 3, y: 2 };
+  const f1 = performFightFire(state, 'ff_1', { x: 3, y: 1 }, 'hose');
+  assert.equal(f1.ok, true);
+  state = f1.state;
+
+  // Clear remaining fires & mark victims rescued to finish mission
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) state.tiles[y][x].fire = 0;
+  }
+  for (const poi of state.pois) {
+    if (poi.kind === 'victim') poi.rescued = true;
+  }
+  state = evaluateMissionOutcome(state);
+  assert.equal(state.phase, 'victory');
+  assert.ok(state.outcome?.individualXp);
+
+  const marcosXp = state.outcome!.individualXp!['ff_1']!;
+  const beatrizXp = state.outcome!.individualXp!['ff_4']!;
+  assert.ok(marcosXp.totalXp > beatrizXp.totalXp);
+});
+
+test('legacy v2 campaign state migrates cleanly to v3 with inferred classId and preserved progress', () => {
+  const legacyV2 = {
+    version: 2,
+    day: 4,
+    reputation: 145,
+    hardcoreMode: true,
+    trainingUsedThisCycle: false,
+    roster: [
+      {
+        id: 'ff_1',
+        name: 'Sgt. Marcos',
+        callsign: 'ALFA-1',
+        specialty: 'firefighting',
+        specialtyLabel: 'Combate a Incêndio',
+        archetype: 'Veterano de Linha',
+        bio: 'Bio teste',
+        accentColor: '#EF4444',
+        preferredSquad: 'alfa',
+        xp: 80,
+        level: 3,
+        skillPoints: 2,
+        perks: ['veteran_hose', 'tactical_ap'],
+        injuryMissionsRemaining: 0,
+        kia: false,
+        missionsCompleted: 3,
+        victimsRescued: 4,
+      },
+    ],
+    completedMissions: {
+      residencia_almeida: { bestGrade: 'A', bestScore: 88, bestTurns: 6, runs: 2 },
+    },
+    operationsLog: ['Dia 3: teste'],
+  };
+
+  const migrated = migrateCampaignState(legacyV2 as unknown as Parameters<typeof migrateCampaignState>[0]);
+  assert.equal(migrated.version, 3);
+  assert.equal(migrated.day, 4);
+  assert.equal(migrated.reputation, 145);
+  assert.equal(migrated.hardcoreMode, true);
+  assert.equal(migrated.roster.length, 4);
+  assert.equal(migrated.roster[0].classId, 'combatente');
+  assert.equal(migrated.roster[0].xp, 80);
+  assert.equal(migrated.roster[0].level, 3);
+  assert.deepEqual(migrated.roster[0].perks, ['veteran_hose', 'tactical_ap']);
+});
+
+test('decorative decorProps never block firefighter movement', () => {
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  // Sala de Estar (2,5) and (3,5) have decorProps (plant_pot, lamp, sofa, rug)
+  const tileWithDecor = state.tiles[5][2];
+  assert.ok(tileWithDecor.decorProps && tileWithDecor.decorProps.length > 0);
+  assert.equal(tileWithDecor.rubble, false);
+
+  const helena = state.firefighters.find((f) => f.id === 'ff_2')!;
+  const reachable = computeReachableTiles(state, helena);
+  assert.ok(reachable.has('2,5'));
+  assert.ok(reachable.has('3,5'));
+
+  // All victims across all 3 scenarios have explicit visual profiles covering all body types & poses
+  const allPois = [
+    ...MISSION_RESIDENCIA_ALMEIDA.createPois(),
+    ...MISSION_PADARIA_CENTRAL.createPois(),
+    ...MISSION_DEPOSITO_VERTICE.createPois(),
+  ].filter((p) => p.kind === 'victim');
+  const bodyTypes = new Set(allPois.map((p) => p.victimProfile?.bodyType));
+  const poses = new Set(allPois.map((p) => p.victimProfile?.pose));
+  assert.equal(bodyTypes.size, 3);
+  assert.equal(poses.size, 6);
+});
+
 

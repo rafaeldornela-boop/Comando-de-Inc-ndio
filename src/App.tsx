@@ -28,6 +28,7 @@ import {
 import {
   applyMissionOutcomeToCampaign,
   CampaignState,
+  changeFirefighterClassAtStation,
   loadCampaignState,
   recruitReplacementForKia,
   toggleCampaignHardcore,
@@ -50,6 +51,7 @@ import { loadMissionRecord, saveMissionVictory, SavedRecord } from './game/stora
 import {
   ActionMode,
   ActionResult,
+  FirefighterClassId,
   FirefighterPerkId,
   GridPos,
   TacticalGameState,
@@ -418,6 +420,11 @@ export function App() {
     setCampaign((prev) => unlockPerkForFirefighter(prev, ffId, perkId));
   }, []);
 
+  const handleChangeClass = useCallback((ffId: string, classId: FirefighterClassId) => {
+    soundEngine.play('select');
+    setCampaign((prev) => changeFirefighterClassAtStation(prev, ffId, classId));
+  }, []);
+
   const handleRecruitKia = useCallback((ffId: string) => {
     soundEngine.play('select');
     setCampaign((prev) => recruitReplacementForKia(prev, ffId));
@@ -600,6 +607,7 @@ export function App() {
           onToggleHardcore={handleToggleHardcore}
           onTreat={handleTreat}
           onTrain={handleTrain}
+          onChangeClass={handleChangeClass}
           onUnlockPerk={handleUnlockPerk}
           onRecruitKia={handleRecruitKia}
           onReturnTitle={returnToTitle}

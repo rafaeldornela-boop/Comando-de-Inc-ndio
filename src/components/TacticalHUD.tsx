@@ -466,7 +466,8 @@ export const TacticalOverlays: React.FC<{
                     {inspectedFf.name} · Eq. {inspectedFf.squad === 'bravo' ? 'Bravo' : 'Alfa'}
                   </div>
                   <div className="text-slate-400">
-                    {inspectedFf.archetype ?? inspectedFf.specialtyLabel}
+                    {inspectedFf.specialtyLabel}
+                    {inspectedFf.archetype ? ` · ${inspectedFf.archetype}` : ''}
                   </div>
                   <div className="font-mono-tabular text-[11px] text-slate-300 mt-1">
                     HP {inspectedFf.health}% · Ar {inspectedFf.air}% · Calor {inspectedFf.heat}%
@@ -576,7 +577,9 @@ export const TacticalBottomDock: React.FC<
   const canProtect = hasEquipment(selectedFf, 'hose') || hasEquipment(selectedFf, 'extinguisher');
   const breachCost = getBreachCost(selectedFf);
   const carryFast =
-    selectedFf.specialty === 'paramedic' || Boolean(selectedFf.perks?.includes('fast_extract'));
+    selectedFf.specialty === 'paramedic' ||
+    Boolean(selectedFf.perks?.includes('fast_extract')) ||
+    Boolean(selectedFf.perks?.includes('aph_rapid_evac'));
   const squadIsBravo = selectedFf.squad === 'bravo';
 
   const allActionButtons: Array<{
@@ -734,6 +737,7 @@ export const TacticalBottomDock: React.FC<
         <div className="hidden md:flex items-center gap-2 text-slate-400 whitespace-nowrap shrink-0">
           <span>
             <strong className="text-slate-200">{selectedFf.name}</strong>
+            <span className="text-sky-300/90"> · {selectedFf.specialtyLabel}</span>
             {selectedFf.level ? ` · Nv.${selectedFf.level}` : ''}
           </span>
           <span aria-hidden="true">·</span>

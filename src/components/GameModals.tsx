@@ -162,12 +162,40 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-400">XP Ganho</div>
+            <div className="text-[11px] text-slate-400">XP Base</div>
             <div className="font-mono-tabular text-base font-bold text-sky-300 mt-0.5">
               +{outcome.xpEarnedPerFirefighter} XP
             </div>
           </div>
         </div>
+
+        {outcome.individualXp && Object.keys(outcome.individualXp).length > 0 && (
+          <div className="mb-4 bg-[#0E141D] border border-slate-800/90 rounded-md p-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-300 mb-2">
+              Evolução Individual da Guarnição
+            </div>
+            <div className="space-y-1.5">
+              {Object.values(outcome.individualXp).map((entry) => (
+                <div
+                  key={entry.firefighterId}
+                  className="flex items-start justify-between gap-2 text-xs border-b border-slate-800/60 pb-1 last:border-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-200">{entry.name}</span>
+                    {entry.highlights.length > 0 && (
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        {entry.highlights.join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                  <span className="font-mono-tabular font-bold text-sky-300 shrink-0">
+                    +{entry.totalXp} XP
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {outcome.decisionsSummary.length > 0 && (
           <ul className="space-y-1 text-xs text-slate-300 mb-5 bg-[#0E141D] border border-slate-800/90 rounded-md p-3">
