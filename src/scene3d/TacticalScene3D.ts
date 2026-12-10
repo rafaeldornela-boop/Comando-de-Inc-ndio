@@ -1,0 +1,1747 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { getValidTargetsForMode } from '../game/actions';
+import { computeReachableTiles, posKey } from '../game/map';
+import { ActionMode, Edge, GridPos, TacticalGameState, TurnEvent } from '../game/types';
+import {
+  createFirefighterModel,
+  createFireTruckModel,
+  createFurniturePropModel,
+  createPoi3DModel,
+  createRubbleModel,
+  createYardTreeModel,
+} from './models';
+import { createLabelSprite, createProceduralTextures, ProceduralTextureSet } from './textures';
+
+export interface SceneActionFx {
+  id: string;
+  kind: 'water' | 'thermal' | 'breach' | 'aid' | 'support' | 'alert';
+  from: GridPos;
+  to: GridPos;
+  startedAt: number;
+  durationMs: number;
+}
+
+export type CameraViewMode = 'isometric' | 'top';
+
+// Reusable scratch math objects (zero per-frame GC)
+const _v2 = new THREE.Vector2();
+const _v3A = new THREE.Vector3();
+const _v3B = new THREE.Vector3();
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+function detectSoftwareGl(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function getModeColorHex(mode: ActionMode): number {
+  switch (mode) {
+    case 'move':
+      return 0x38bdf8;
+    case 'hose':
+    case 'extinguisher':
+      return 0x0ea5e9;
+    case 'protect':
+      return 0x0284c7;
+    case 'isolate':
+      return 0xfacc15;
+    case 'door':
+      return 0xf59e0b;
+    case 'breach':
+      return 0xf97316;
+    case 'inspect':
+      return 0xfbbf24;
+    case 'thermal':
+      return 0x22d3ee;
+    case 'first_aid':
+      return 0x22c55e;
+    case 'carry':
+      return 0xeab308;
+    case 'trade':
+    case 'support':
+      return 0xa78bfa;
+  }
+}
+
+interface TileVisual {
+  x: number;
+  y: number;
+  floorMesh: THREE.Mesh;
+  scorchMesh: THREE.Mesh;
+  highlightMesh: THREE.Mesh;
+  protectMesh: THREE.Mesh;
+  electricMesh: THREE.Mesh;
+  gasSprite: THREE.Sprite;
+  fogMesh: THREE.Mesh;
+  fireGroup: THREE.Group;
+  flameCones: THREE.Mesh[];
+  emberMesh: THREE.Mesh;
+  smokeSprites: THREE.Sprite[];
+  rubbleGroup: THREE.Group;
+  propGroup: THREE.Group | null;
+}
+
+interface EdgeVisual {
+  key: string;
+  edge: Edge;
+  group: THREE.Group;
+  wallMesh?: THREE.Mesh;
+  crackMesh?: THREE.Mesh;
+  doorPivot?: THREE.Group;
+  doorLeaf?: THREE.Mesh;
+  lockBar?: THREE.Mesh;
+  windowGlass?: THREE.Mesh;
+}
+
+interface FirefighterVisual {
+  id: string;
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  selectionRing: THREE.Mesh;
+  carryIndicator: THREE.Mesh;
+  badge: THREE.Sprite;
+  worldX: number;
+  worldZ: number;
+  targetX: number;
+  targetZ: number;
+  facingYaw: number;
+}
+
+interface PoiVisual {
+  id: string;
+  root: THREE.Group;
+  unknownBeacon: THREE.Group;
+  thermalBeacon: THREE.Group;
+  victimGroup: THREE.Group;
+  statusRing: THREE.Mesh;
+}
+
+interface FxVisual {
+  id: string;
+  mesh: THREE.Object3D;
+  kind: SceneActionFx['kind'];
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  startedAt: number;
+  durationMs: number;
+}
+
+export class TacticalScene3D {
+  private container: HTMLElement;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private textures: ProceduralTextureSet;
+  private envRT: THREE.WebGLRenderTarget;
+  private raycaster = new THREE.Raycaster();
+
+  private gridW = 12;
+  private gridH = 9;
+  private currentMissionId = '';
+  private missionGroup = new THREE.Group();
+
+  private tileVisuals: TileVisual[][] = [];
+  private edgeVisuals = new Map<string, EdgeVisual>();
+  private ffVisuals = new Map<string, FirefighterVisual>();
+  private poiVisuals = new Map<string, PoiVisual>();
+  private fireTruck: { group: THREE.Group; beaconRed: THREE.Mesh; beaconBlue: THREE.Mesh } | null = null;
+  private fireLights: THREE.PointLight[] = [];
+
+  private hoverMesh: THREE.Mesh;
+  private inspectMesh: THREE.Mesh;
+  private pathLine: THREE.Line;
+  private fxGroup = new THREE.Group();
+  private activeFxVisuals: FxVisual[] = [];
+  private turnEventGroup = new THREE.Group();
+  private turnEventSprites: Array<{ sprite: THREE.Sprite; ring: THREE.Mesh; baseY: number }> = [];
+  private turnAnimStartMs = 0;
+  private turnAnimDurationMs = 1250;
+
+  private state: TacticalGameState;
+  private isTitleShowcase = true;
+  private hoveredTile: GridPos | null = null;
+  private reachableTiles = new Map<string, { pos: GridPos; cost: number; path: GridPos[] }>();
+  private validTargets: GridPos[] = [];
+
+  // Smooth camera transition targets
+  private cameraPresetMode: CameraViewMode = 'isometric';
+  private cameraAzimuthIdx = 0; // 0, 1, 2, 3 (90° increments)
+  private desiredCamPos = new THREE.Vector3(0, 11.8, 10.6);
+  private desiredTarget = new THREE.Vector3(0, 0, 0.2);
+  private transitioningCamera = false;
+
+  // Input tracking (distinguish click vs drag)
+  private pointerDownPos = { x: 0, y: 0 };
+  private pointerDownBtn = -1;
+  private keysHeld = new Set<string>();
+
+  private onTileClick: (pos: GridPos) => void;
+  private onTileRightClick: (pos: GridPos) => void;
+
+  private frameId = 0;
+  private disposed = false;
+  private resizeObserver: ResizeObserver;
+  private lastTickMs = performance.now();
+  private elapsedSec = 0;
+
+  constructor(
+    container: HTMLElement,
+    initialState: TacticalGameState,
+    isTitleShowcase: boolean,
+    callbacks: {
+      onTileClick: (pos: GridPos) => void;
+      onTileRightClick: (pos: GridPos) => void;
+    },
+  ) {
+    this.container = container;
+    this.state = initialState;
+    this.gridW = initialState.width;
+    this.gridH = initialState.height;
+    this.isTitleShowcase = isTitleShowcase;
+    this.onTileClick = callbacks.onTileClick;
+    this.onTileRightClick = callbacks.onTileRightClick;
+
+    this.isSoftwareGl = detectSoftwareGl();
+
+    // 1. Renderer setup with Software-WebGL guard & ACESFilmic pipeline
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.setAttribute('data-testid', 'tactical-map-canvas');
+    this.renderer.domElement.setAttribute('aria-label', 'Cenário tático 3D da ocorrência de incêndio');
+    container.appendChild(this.renderer.domElement);
+
+    // 2. Scene, Horizon Fog & Studio PBR Environment Map
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0c121b);
+    this.scene.fog = new THREE.FogExp2(0x0c121b, 0.022);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    pmrem.dispose();
+
+    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+
+    // 3. Camera & OrbitControls
+    const w = Math.max(300, container.clientWidth);
+    const h = Math.max(240, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(40, w / h, 0.2, 120);
+    this.camera.position.set(1.8, 10.6, 10.8);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minPolarAngle = 0.12;
+    this.controls.maxPolarAngle = 1.16;
+    this.controls.minDistance = 6.5;
+    this.controls.maxDistance = 36;
+    this.controls.target.set(0, 0, 0.1);
+    this.controls.mouseButtons = {
+      LEFT: null as unknown as THREE.MOUSE, // Reserve left-click cleanly for tactical tile actions!
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE,
+    };
+    this.controls.touches = {
+      ONE: THREE.TOUCH.PAN,
+      TWO: THREE.TOUCH.DOLLY_ROTATE,
+    };
+    this.controls.addEventListener('start', () => {
+      this.transitioningCamera = false;
+    });
+
+    // 4. Balanced 3-Point Nocturnal + Firelight Rig
+    this.setupLighting();
+
+    // 5. Build Neighborhood Surroundings, Cutaway House, Props, Units, POIs
+    this.scene.add(this.missionGroup);
+    this.buildSurroundings();
+    this.rebuildMissionScene(initialState);
+
+    // 6. Interactive Hover / Inspect / Path Preview Meshes
+    const padGeo = new THREE.RingGeometry(0.36, 0.46, 4);
+    padGeo.rotateZ(Math.PI / 4);
+    padGeo.rotateX(-Math.PI / 2);
+
+    this.hoverMesh = new THREE.Mesh(
+      padGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.hoverMesh.position.y = 0.048;
+    this.hoverMesh.visible = false;
+    this.scene.add(this.hoverMesh);
+
+    this.inspectMesh = new THREE.Mesh(
+      padGeo.clone(),
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.inspectMesh.position.y = 0.052;
+    this.inspectMesh.visible = false;
+    this.scene.add(this.inspectMesh);
+
+    this.pathLine = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92 }),
+    );
+    this.pathLine.position.y = 0.12;
+    this.pathLine.visible = false;
+    this.scene.add(this.pathLine);
+
+    this.scene.add(this.fxGroup);
+    this.scene.add(this.turnEventGroup);
+
+    // Sync initial state visuals & camera framing
+    this.syncState(initialState, isTitleShowcase);
+    this.applyCameraPreset(isTitleShowcase ? 'isometric' : this.cameraPresetMode, true);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // 7. Event Listeners & ResizeObserver
+    this.handleResize();
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+    this.bindEvents();
+
+    // 8. Start Game Loop (afterDraw paced on Software WebGL, rAF on GPU)
+    this.lastTickMs = performance.now();
+    this.tick();
+  }
+
+  private gridToWorldX(gx: number): number {
+    return gx - this.gridW / 2 + 0.5;
+  }
+
+  private gridToWorldZ(gy: number): number {
+    return gy - this.gridH / 2 + 0.5;
+  }
+
+  private worldToGrid(wx: number, wz: number): GridPos | null {
+    const gx = Math.floor(wx + this.gridW / 2);
+    const gy = Math.floor(wz + this.gridH / 2);
+    if (gx < 0 || gy < 0 || gx >= this.gridW || gy >= this.gridH) return null;
+    return { x: gx, y: gy };
+  }
+
+  private setupLighting(): void {
+    // Cool nocturnal sky vs warm asphalt bounce
+    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x292524, 0.85);
+    this.scene.add(hemi);
+
+    // Warm angled key light (moon/emergency scene floodlight)
+    const key = new THREE.DirectionalLight(0xfff1dc, 1.45);
+    key.position.set(-8, 15, 9);
+    key.castShadow = !this.isSoftwareGl;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.near = 2;
+    key.shadow.camera.far = 36;
+    const d = 10;
+    key.shadow.camera.left = -d;
+    key.shadow.camera.right = d;
+    key.shadow.camera.top = d;
+    key.shadow.camera.bottom = -d;
+    key.shadow.bias = -0.0005;
+    key.shadow.normalBias = 0.02;
+    this.scene.add(key);
+
+    // Subtle cool rim backlight to separate walls & silhouettes
+    const rim = new THREE.DirectionalLight(0x60a5fa, 0.55);
+    rim.position.set(10, 9, -11);
+    this.scene.add(rim);
+
+    // Up to 4 dynamic unshadowed firelight PointLights positioned dynamically on strongest flames
+    for (let i = 0; i < 4; i++) {
+      const fl = new THREE.PointLight(0xff6b2b, 0, 5.2, 1.8);
+      fl.position.set(0, 0.9, 0);
+      this.scene.add(fl);
+      this.fireLights.push(fl);
+    }
+  }
+
+  private buildSurroundings(): void {
+    // Expansive nocturnal neighborhood ground plane well below tile slab (zero z-fighting)
+    const outerGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(76, 76),
+      new THREE.MeshStandardMaterial({
+        map: this.textures.asphalt,
+        color: 0xffffff,
+        roughness: 0.92,
+        metalness: 0.04,
+      }),
+    );
+    this.textures.asphalt.repeat.set(18, 18);
+    outerGround.rotation.x = -Math.PI / 2;
+    outerGround.position.y = -0.14;
+    outerGround.receiveShadow = true;
+    this.scene.add(outerGround);
+
+    // Tactical plot concrete curb base cleanly beneath the 12x9 floor tiles (top at y = -0.05)
+    const curb = new THREE.Mesh(
+      new THREE.BoxGeometry(this.gridW + 0.44, 0.09, this.gridH + 0.44),
+      new THREE.MeshStandardMaterial({ color: 0x263140, roughness: 0.86, metalness: 0.08 }),
+    );
+    curb.position.set(0, -0.095, 0);
+    curb.receiveShadow = true;
+    this.scene.add(curb);
+
+    // Street yellow dashed lane markings on left street edge
+    const laneMat = new THREE.MeshBasicMaterial({ color: 0xca8a04, transparent: true, opacity: 0.6 });
+    for (let i = -3; i <= 3; i++) {
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.9), laneMat);
+      dash.rotation.x = -Math.PI / 2;
+      dash.position.set(-this.gridW / 2 - 1.4, -0.125, i * 1.9);
+      this.scene.add(dash);
+    }
+
+    // Natural backyard trees around the outer yard
+    const treePositions: Array<[number, number, number]> = [
+      [7.4, -4.6, 1.05],
+      [8.0, -0.8, 0.9],
+      [7.6, 3.8, 1.15],
+      [3.2, -5.8, 0.95],
+      [-2.2, -5.9, 1.1],
+      [5.4, 5.8, 0.88],
+    ];
+    for (const [tx, tz, sc] of treePositions) {
+      const tree = createYardTreeModel(sc);
+      tree.position.set(tx, -0.13, tz);
+      this.scene.add(tree);
+    }
+
+    // Streetlamp next to Safe Zone casting subtle scene ambiance
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.6 });
+    const lampGroup = new THREE.Group();
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 3.4, 8), poleMat);
+    pole.position.y = 1.7;
+    lampGroup.add(pole);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.05, 0.05), poleMat);
+    arm.position.set(0.3, 3.35, 0);
+    lampGroup.add(arm);
+    const bulb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.06, 0.12),
+      new THREE.MeshBasicMaterial({ color: 0xfef3c7, toneMapped: false }),
+    );
+    bulb.position.set(0.55, 3.3, 0);
+    lampGroup.add(bulb);
+    lampGroup.position.set(-this.gridW / 2 - 0.65, -0.13, 2.8);
+    this.scene.add(lampGroup);
+  }
+
+  private buildGridAndHouse(state: TacticalGameState): void {
+    const tileGeo = new THREE.BoxGeometry(0.988, 0.04, 0.988);
+    const scorchGeo = new THREE.PlaneGeometry(0.94, 0.94);
+    scorchGeo.rotateX(-Math.PI / 2);
+    const highlightGeo = new THREE.PlaneGeometry(0.86, 0.86);
+    highlightGeo.rotateX(-Math.PI / 2);
+    const fogGeo = new THREE.BoxGeometry(0.91, 1.02, 0.91);
+
+    const floorMats = {
+      exterior: new THREE.MeshStandardMaterial({ color: 0x1e2936, roughness: 0.92, metalness: 0.04 }),
+      safe_zone: new THREE.MeshStandardMaterial({
+        map: this.textures.safeZone,
+        color: 0xffffff,
+        roughness: 0.85,
+        metalness: 0.06,
+      }),
+      living_room: new THREE.MeshStandardMaterial({
+        map: this.textures.woodFloor,
+        bumpMap: this.textures.bumpNoise,
+        bumpScale: 0.015,
+        color: 0xffffff,
+        roughness: 0.72,
+        metalness: 0.05,
+      }),
+      bedroom: new THREE.MeshStandardMaterial({
+        map: this.textures.woodFloor,
+        bumpMap: this.textures.bumpNoise,
+        bumpScale: 0.015,
+        color: 0xe7d8c9,
+        roughness: 0.76,
+        metalness: 0.04,
+      }),
+      kitchen: new THREE.MeshStandardMaterial({
+        map: this.textures.tileFloor,
+        color: 0xffffff,
+        roughness: 0.42,
+        metalness: 0.12,
+      }),
+      bathroom: new THREE.MeshStandardMaterial({
+        map: this.textures.tileFloor,
+        color: 0xdbeafe,
+        roughness: 0.36,
+        metalness: 0.14,
+      }),
+      hallway: new THREE.MeshStandardMaterial({
+        map: this.textures.concreteFloor,
+        color: 0xffffff,
+        roughness: 0.78,
+        metalness: 0.06,
+      }),
+      porch: new THREE.MeshStandardMaterial({
+        map: this.textures.concreteFloor,
+        color: 0xd6d3d1,
+        roughness: 0.84,
+        metalness: 0.05,
+      }),
+      utility: new THREE.MeshStandardMaterial({
+        map: this.textures.concreteFloor,
+        color: 0x9ca3af,
+        roughness: 0.86,
+        metalness: 0.08,
+      }),
+      shop: new THREE.MeshStandardMaterial({
+        map: this.textures.tileFloor,
+        color: 0xfef3c7,
+        roughness: 0.45,
+        metalness: 0.1,
+      }),
+      warehouse: new THREE.MeshStandardMaterial({
+        map: this.textures.concreteFloor,
+        color: 0x64748b,
+        roughness: 0.88,
+        metalness: 0.08,
+      }),
+      office: new THREE.MeshStandardMaterial({
+        map: this.textures.woodFloor,
+        color: 0xd6d3d1,
+        roughness: 0.72,
+        metalness: 0.05,
+      }),
+      loading_bay: new THREE.MeshStandardMaterial({
+        map: this.textures.concreteFloor,
+        color: 0x475569,
+        roughness: 0.9,
+        metalness: 0.06,
+      }),
+    };
+
+    const flameOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a12,
+      toneMapped: false,
+      fog: false,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const flameMidMat = new THREE.MeshBasicMaterial({
+      color: 0xffa617,
+      toneMapped: false,
+      fog: false,
+      transparent: true,
+      opacity: 0.94,
+    });
+    const flameCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3a8,
+      toneMapped: false,
+      fog: false,
+    });
+    const flameGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b00,
+      toneMapped: false,
+      fog: false,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    });
+    const emberMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b1a,
+      toneMapped: false,
+      fog: false,
+    });
+
+    const flameGeo = new THREE.ConeGeometry(0.22, 0.82, 7);
+    const flameGlowGeo = new THREE.CircleGeometry(0.42, 16);
+    flameGlowGeo.rotateX(-Math.PI / 2);
+
+    const protectGeo = new THREE.RingGeometry(0.32, 0.44, 20);
+    protectGeo.rotateX(-Math.PI / 2);
+    const electricGeo = new THREE.RingGeometry(0.24, 0.34, 6);
+    electricGeo.rotateX(-Math.PI / 2);
+
+    // 1. Build Tile Visuals inside missionGroup
+    this.tileVisuals = [];
+    for (let y = 0; y < state.height; y++) {
+      const row: TileVisual[] = [];
+      for (let x = 0; x < state.width; x++) {
+        const tile = state.tiles[y][x];
+        const wx = this.gridToWorldX(x);
+        const wz = this.gridToWorldZ(y);
+
+        const floorMesh = new THREE.Mesh(tileGeo, floorMats[tile.roomType] ?? floorMats.exterior);
+        floorMesh.position.set(wx, -0.02, wz);
+        floorMesh.receiveShadow = true;
+        this.missionGroup.add(floorMesh);
+
+        const scorchMesh = new THREE.Mesh(
+          scorchGeo,
+          new THREE.MeshBasicMaterial({
+            color: 0x0b0908,
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+          }),
+        );
+        scorchMesh.position.set(wx, 0.008, wz);
+        this.missionGroup.add(scorchMesh);
+
+        const highlightMesh = new THREE.Mesh(
+          highlightGeo,
+          new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: 0.25,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          }),
+        );
+        highlightMesh.position.set(wx, 0.016, wz);
+        highlightMesh.visible = false;
+        this.missionGroup.add(highlightMesh);
+
+        // Wet Containment Line ring (Proteger)
+        const protectMesh = new THREE.Mesh(
+          protectGeo,
+          new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            toneMapped: false,
+            transparent: true,
+            opacity: 0.85,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        protectMesh.position.set(wx, 0.025, wz);
+        protectMesh.visible = false;
+        this.missionGroup.add(protectMesh);
+
+        // Electrified live floor hazard ring
+        const electricMesh = new THREE.Mesh(
+          electricGeo,
+          new THREE.MeshBasicMaterial({
+            color: 0xfacc15,
+            toneMapped: false,
+            transparent: true,
+            opacity: 0.88,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        electricMesh.position.set(wx, 0.028, wz);
+        electricMesh.visible = false;
+        this.missionGroup.add(electricMesh);
+
+        // Volumetric toxic/explosive Gas Cloud sprite
+        const gasSprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.textures.smokePuff,
+            color: 0x4ade80,
+            transparent: true,
+            opacity: 0.5,
+            depthWrite: false,
+          }),
+        );
+        gasSprite.position.set(wx, 0.56, wz);
+        gasSprite.scale.set(0.95, 0.95, 1);
+        gasSprite.visible = false;
+        this.missionGroup.add(gasSprite);
+
+        // 3D Fog of War architectural shroud volume cleanly inset inside room walls
+        const fogMesh = new THREE.Mesh(
+          fogGeo,
+          new THREE.MeshStandardMaterial({
+            color: 0x0d141f,
+            roughness: 0.95,
+            metalness: 0.04,
+            transparent: true,
+            opacity: 0.86,
+          }),
+        );
+        fogMesh.position.set(wx, 0.52, wz);
+        fogMesh.visible = false;
+        this.missionGroup.add(fogMesh);
+
+        // 3D Volumetric Multi-Tongue Incandescent Fire Group
+        const fireGroup = new THREE.Group();
+        fireGroup.position.set(wx, 0.02, wz);
+        const glowDisc = new THREE.Mesh(flameGlowGeo, flameGlowMat);
+        glowDisc.position.y = 0.01;
+        fireGroup.add(glowDisc);
+
+        const flameCones: THREE.Mesh[] = [];
+        const offsets: Array<[number, number, number]> = [
+          [0, 0, 1.0],
+          [-0.22, 0.16, 0.78],
+          [0.21, -0.15, 0.82],
+        ];
+        offsets.forEach(([ox, oz, sc], idx) => {
+          const mat = idx === 0 ? flameCoreMat : idx === 1 ? flameMidMat : flameOuterMat;
+          const cone = new THREE.Mesh(flameGeo, mat);
+          cone.position.set(ox, 0.4 * sc, oz);
+          cone.scale.set(sc, sc, sc);
+          fireGroup.add(cone);
+          flameCones.push(cone);
+        });
+        fireGroup.visible = false;
+        this.missionGroup.add(fireGroup);
+
+        // Glowing ember bed (reignition risk)
+        const emberMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.06, 10), emberMat);
+        emberMesh.position.set(wx, 0.03, wz);
+        emberMesh.visible = false;
+        this.missionGroup.add(emberMesh);
+
+        // 3D Volumetric Rising Smoke Puffs (billowing ABOVE the flames so fire stays vivid)
+        const smokeSprites: THREE.Sprite[] = [];
+        for (let s = 0; s < 3; s++) {
+          const smMat = new THREE.SpriteMaterial({
+            map: this.textures.smokePuff,
+            color: s === 2 ? 0x334155 : 0x64748b,
+            transparent: true,
+            opacity: 0.42,
+            depthWrite: false,
+          });
+          const sp = new THREE.Sprite(smMat);
+          sp.position.set(
+            wx + (s - 1) * 0.16,
+            0.94 + s * 0.34,
+            wz + ((s % 2) - 0.5) * 0.18,
+          );
+          sp.scale.set(0.9, 0.9, 1);
+          sp.visible = false;
+          this.missionGroup.add(sp);
+          smokeSprites.push(sp);
+        }
+
+        // Composite Rubble obstacle
+        const rubbleGroup = createRubbleModel();
+        rubbleGroup.position.set(wx, 0, wz);
+        rubbleGroup.visible = tile.rubble;
+        this.missionGroup.add(rubbleGroup);
+
+        // Composite Furniture / Industrial Prop
+        let propGroup: THREE.Group | null = null;
+        if (tile.prop && tile.prop !== 'truck') {
+          propGroup = createFurniturePropModel(tile.prop);
+          if (propGroup) {
+            propGroup.position.set(wx, 0, wz);
+            this.missionGroup.add(propGroup);
+          }
+        }
+
+        // Subtle warning border strip on Neighbor Building exposure tiles
+        if (tile.neighborRisk) {
+          const strip = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.12, 0.92),
+            new THREE.MeshBasicMaterial({
+              color: 0xf97316,
+              transparent: true,
+              opacity: 0.65,
+              depthWrite: false,
+            }),
+          );
+          strip.rotation.x = -Math.PI / 2;
+          strip.position.set(wx + 0.42, 0.018, wz);
+          this.missionGroup.add(strip);
+        }
+
+        row.push({
+          x,
+          y,
+          floorMesh,
+          scorchMesh,
+          highlightMesh,
+          protectMesh,
+          electricMesh,
+          gasSprite,
+          fogMesh,
+          fireGroup,
+          flameCones,
+          emberMesh,
+          smokeSprites,
+          rubbleGroup,
+          propGroup,
+        });
+      }
+      this.tileVisuals.push(row);
+    }
+
+    // 2. Hero ABT-04 Fire Engine in Safe Zone at (0, 4.5)
+    this.fireTruck = createFireTruckModel(this.textures.contactShadow);
+    this.fireTruck.group.position.set(this.gridToWorldX(0), 0, this.gridToWorldZ(4.5));
+    this.missionGroup.add(this.fireTruck.group);
+
+    // 3. Build 3D Cutaway Walls, Doors & Windows along Edges with dark architectural cutaway top caps
+    const extWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.wallPlaster,
+      bumpMap: this.textures.bumpNoise,
+      bumpScale: 0.02,
+      color: 0x738396,
+      roughness: 0.82,
+      metalness: 0.05,
+    });
+    const intWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.wallPlaster,
+      color: 0x9ca8b8,
+      roughness: 0.84,
+      metalness: 0.04,
+    });
+    const wallCapMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.72,
+      metalness: 0.12,
+    });
+    const doorWoodMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.62, metalness: 0.08 });
+    const lockMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.6,
+      roughness: 0.35,
+      metalness: 0.5,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.3,
+      roughness: 0.14,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.58,
+    });
+    const crackMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+
+    for (const edge of Object.values(state.edges)) {
+      const isVertical = edge.a.y === edge.b.y;
+      const mx = (this.gridToWorldX(edge.a.x) + this.gridToWorldX(edge.b.x)) / 2;
+      const mz = (this.gridToWorldZ(edge.a.y) + this.gridToWorldZ(edge.b.y)) / 2;
+      const wallH = edge.isExterior ? 1.32 : 1.12;
+      const wallThick = edge.isExterior ? 0.15 : 0.11;
+
+      const group = new THREE.Group();
+      group.position.set(mx, 0, mz);
+      if (isVertical) group.rotation.y = Math.PI / 2;
+
+      const ev: EdgeVisual = { key: edge.key, edge, group };
+
+      if (edge.kind === 'wall') {
+        const wallMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(1.04, wallH - 0.05, wallThick),
+          edge.isExterior ? extWallMat : intWallMat,
+        );
+        wallMesh.position.y = (wallH - 0.05) / 2;
+        wallMesh.castShadow = true;
+        wallMesh.receiveShadow = true;
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.055, wallThick + 0.01), wallCapMat);
+        cap.position.y = (wallH - 0.05) / 2 + 0.025;
+        wallMesh.add(cap);
+        group.add(wallMesh);
+        ev.wallMesh = wallMesh;
+
+        const crackMesh = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, wallThick + 0.02), crackMat);
+        crackMesh.position.set(0, wallH * 0.65, 0);
+        crackMesh.rotation.z = 0.38;
+        crackMesh.visible = false;
+        group.add(crackMesh);
+        ev.crackMesh = crackMesh;
+      } else if (edge.kind === 'door') {
+        // Solid wall jambs on left & right of doorway (grounded, never freestanding!)
+        const jambMat = edge.isExterior ? extWallMat : intWallMat;
+        const leftJamb = new THREE.Mesh(new THREE.BoxGeometry(0.18, wallH, wallThick), jambMat);
+        leftJamb.position.set(-0.42, wallH / 2, 0);
+        leftJamb.castShadow = true;
+        leftJamb.receiveShadow = true;
+        group.add(leftJamb);
+
+        const rightJamb = new THREE.Mesh(new THREE.BoxGeometry(0.18, wallH, wallThick), jambMat);
+        rightJamb.position.set(0.42, wallH / 2, 0);
+        rightJamb.castShadow = true;
+        rightJamb.receiveShadow = true;
+        group.add(rightJamb);
+
+        // Pivoting 3D Door Leaf
+        const doorPivot = new THREE.Group();
+        doorPivot.position.set(-0.33, 0, 0);
+        const doorLeaf = new THREE.Mesh(
+          new THREE.BoxGeometry(0.66, wallH - 0.08, 0.07),
+          doorWoodMat.clone(),
+        );
+        doorLeaf.position.set(0.33, (wallH - 0.08) / 2, 0);
+        doorLeaf.castShadow = true;
+        doorPivot.add(doorLeaf);
+        group.add(doorPivot);
+
+        // Red crossbar for locked/jammed doors
+        const lockBar = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.14), lockMat);
+        lockBar.position.set(0, wallH * 0.52, 0);
+        lockBar.visible = false;
+        group.add(lockBar);
+
+        ev.doorPivot = doorPivot;
+        ev.doorLeaf = doorLeaf;
+        ev.lockBar = lockBar;
+      } else if (edge.kind === 'window') {
+        const jambMat = extWallMat;
+        // Lower sill wall
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.42, wallThick), jambMat);
+        sill.position.y = 0.21;
+        sill.castShadow = true;
+        sill.receiveShadow = true;
+        group.add(sill);
+
+        // Left & right frame mullions
+        for (const sx of [-0.43, 0.43]) {
+          const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.16, wallH - 0.42, wallThick), jambMat);
+          mullion.position.set(sx, 0.42 + (wallH - 0.42) / 2, 0);
+          mullion.castShadow = true;
+          group.add(mullion);
+        }
+
+        // Translucent 3D window pane
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(0.7, wallH - 0.5, 0.05), glassMat.clone());
+        glass.position.set(0, 0.42 + (wallH - 0.5) / 2, 0);
+        group.add(glass);
+        ev.windowGlass = glass;
+      }
+
+      this.missionGroup.add(group);
+      this.edgeVisuals.set(edge.key, ev);
+    }
+
+    // 4. Subtle Architectural Room Tags (kept low so floating firefighter badges never collide)
+    for (const room of state.mission.rooms) {
+      if (room.type === 'exterior') continue;
+      const sprite = createLabelSprite(room.shortName, {
+        bg: 'rgba(13, 18, 26, 0.72)',
+        color: room.type === 'safe_zone' ? '#4ADE80' : '#94A3B8',
+        fontSize: 24,
+        width: 220,
+        height: 44,
+        scaleX: 0.88,
+        scaleY: 0.18,
+      });
+      sprite.position.set(
+        this.gridToWorldX(room.labelPos.x) + 0.15,
+        room.type === 'safe_zone' ? 0.18 : 0.24,
+        this.gridToWorldZ(room.labelPos.y) - 0.22,
+      );
+      sprite.renderOrder = 4;
+      this.missionGroup.add(sprite);
+    }
+  }
+
+  private addFirefighterVisual(ff: TacticalGameState['firefighters'][number]): FirefighterVisual {
+    const model = createFirefighterModel(ff, this.textures.contactShadow);
+    const wx = this.gridToWorldX(ff.pos.x);
+    const wz = this.gridToWorldZ(ff.pos.y);
+    model.root.position.set(wx, 0, wz);
+    this.missionGroup.add(model.root);
+    const fv: FirefighterVisual = {
+      id: ff.id,
+      ...model,
+      worldX: wx,
+      worldZ: wz,
+      targetX: wx,
+      targetZ: wz,
+      facingYaw: Math.PI / 2,
+    };
+    this.ffVisuals.set(ff.id, fv);
+    return fv;
+  }
+
+  private buildFirefightersAndPois(state: TacticalGameState): void {
+    for (const ff of state.firefighters) {
+      this.addFirefighterVisual(ff);
+    }
+
+    for (const poi of state.pois) {
+      const model = createPoi3DModel();
+      model.root.position.set(this.gridToWorldX(poi.pos.x), 0, this.gridToWorldZ(poi.pos.y));
+      this.missionGroup.add(model.root);
+      this.poiVisuals.set(poi.id, {
+        id: poi.id,
+        ...model,
+      });
+    }
+  }
+
+  private rebuildMissionScene(state: TacticalGameState): void {
+    // Cleanly remove previous mission children from missionGroup
+    while (this.missionGroup.children.length > 0) {
+      const child = this.missionGroup.children.pop()!;
+      this.missionGroup.remove(child);
+    }
+    this.tileVisuals = [];
+    this.edgeVisuals.clear();
+    this.ffVisuals.clear();
+    this.poiVisuals.clear();
+    this.fireTruck = null;
+    this.currentMissionId = state.mission.id;
+    this.gridW = state.width;
+    this.gridH = state.height;
+    this.buildGridAndHouse(state);
+    this.buildFirefightersAndPois(state);
+  }
+
+  public syncState(nextState: TacticalGameState, isTitleShowcase: boolean): void {
+    const modeChanged = this.isTitleShowcase !== isTitleShowcase;
+    const missionChanged = nextState.mission.id !== this.currentMissionId;
+    this.state = nextState;
+    this.isTitleShowcase = isTitleShowcase;
+
+    // Rebuild 3D architectural diorama if player switched to a different occurrence!
+    if (missionChanged) {
+      this.rebuildMissionScene(nextState);
+    }
+
+    // Precompute reachable tiles / valid targets ONLY on logical state update
+    this.reachableTiles.clear();
+    this.validTargets = [];
+    const selectedFf = nextState.firefighters.find((f) => f.id === nextState.selectedFirefighterId);
+    if (!isTitleShowcase && nextState.phase === 'playing' && selectedFf && selectedFf.status !== 'incapacitated') {
+      if (nextState.activeMode === 'move') {
+        this.reachableTiles = computeReachableTiles(nextState, selectedFf);
+      } else {
+        this.validTargets = getValidTargetsForMode(nextState, selectedFf, nextState.activeMode);
+      }
+    }
+
+    const modeColor = getModeColorHex(nextState.activeMode);
+    const strongFires: Array<{ x: number; z: number; intensity: number }> = [];
+
+    // Update Tiles (fire, smoke, embers, rubble, fog-of-war, highlights)
+    for (let y = 0; y < nextState.height; y++) {
+      for (let x = 0; x < nextState.width; x++) {
+        const tile = nextState.tiles[y][x];
+        const tv = this.tileVisuals[y]?.[x];
+        if (!tv) continue;
+
+        const canSeeHazard = tile.explored || tile.thermalRevealed || isTitleShowcase;
+
+        // Scorch marks from structural damage
+        const scorchMat = tv.scorchMesh.material as THREE.MeshBasicMaterial;
+        scorchMat.opacity = canSeeHazard ? tile.structuralDamage * 0.24 : 0;
+
+        // 3D Fog of War architectural shroud volume
+        const showFog = !tile.explored && !isTitleShowcase;
+        tv.fogMesh.visible = showFog;
+        if (showFog) {
+          const fm = tv.fogMesh.material as THREE.MeshStandardMaterial;
+          fm.opacity = tile.thermalRevealed ? 0.38 : 0.86;
+          fm.color.setHex(tile.thermalRevealed ? 0x0b2538 : 0x0d141f);
+        }
+
+        // Active Fire & Embers
+        const hasFire = canSeeHazard && tile.fire > 0;
+        tv.fireGroup.visible = hasFire;
+        if (hasFire) {
+          const scale = tile.fire === 1 ? 0.65 : tile.fire === 2 ? 0.95 : 1.28;
+          tv.fireGroup.scale.set(scale, scale, scale);
+          strongFires.push({
+            x: this.gridToWorldX(x),
+            z: this.gridToWorldZ(y),
+            intensity: tile.fire,
+          });
+        }
+        tv.emberMesh.visible = canSeeHazard && tile.ember && tile.fire === 0;
+
+        // Volumetric Smoke Plumes
+        const showSmoke = canSeeHazard && tile.smoke > 0;
+        tv.smokeSprites.forEach((sp, idx) => {
+          sp.visible = showSmoke && idx < tile.smoke;
+          if (sp.visible) {
+            const sm = sp.material as THREE.SpriteMaterial;
+            sm.opacity = tile.smoke === 1 ? 0.25 : tile.smoke === 2 ? 0.48 : 0.72;
+            sm.color.setHex(tile.smoke >= 3 ? 0x1e293b : tile.smoke === 2 ? 0x475569 : 0x94a3b8);
+          }
+        });
+
+        // Wet Containment Shield, Electrified Floor & Gas Cloud visuals
+        tv.protectMesh.visible = (tile.protectedTurns ?? 0) > 0;
+        tv.electricMesh.visible = canSeeHazard && Boolean(tile.electrified);
+        const gasLevel = tile.gas ?? 0;
+        tv.gasSprite.visible = canSeeHazard && gasLevel > 0;
+        if (tv.gasSprite.visible) {
+          const gm = tv.gasSprite.material as THREE.SpriteMaterial;
+          gm.opacity = gasLevel >= 2 ? 0.62 : 0.36;
+          tv.gasSprite.scale.set(gasLevel >= 2 ? 1.05 : 0.78, gasLevel >= 2 ? 1.05 : 0.78, 1);
+        }
+
+        // Rubble & Hazardous Barrel / Tank visibility
+        tv.rubbleGroup.visible = tile.rubble && (tile.explored || isTitleShowcase);
+        if (tv.propGroup && (tile.prop === 'barrel' || tile.prop === 'chemical_tank')) {
+          tv.propGroup.visible = (tile.explored || isTitleShowcase) && (tile.hazardFuel || tile.prop === 'chemical_tank');
+        } else if (tv.propGroup) {
+          tv.propGroup.visible = tile.explored || tile.roomType === 'safe_zone' || tile.roomType === 'exterior' || isTitleShowcase;
+        }
+
+        // Reachable / Action Target Highlight Pad
+        const key = posKey({ x, y });
+        const hlMat = tv.highlightMesh.material as THREE.MeshBasicMaterial;
+        if (!isTitleShowcase && nextState.phase === 'playing' && nextState.activeMode === 'move') {
+          const node = this.reachableTiles.get(key);
+          tv.highlightMesh.visible = Boolean(node);
+          if (node) {
+            hlMat.color.setHex(0x38bdf8);
+            hlMat.opacity = node.cost <= 1 ? 0.34 : 0.18;
+          }
+        } else if (!isTitleShowcase && nextState.phase === 'playing') {
+          const isTarget = this.validTargets.some((t) => t.x === x && t.y === y);
+          tv.highlightMesh.visible = isTarget;
+          if (isTarget) {
+            hlMat.color.setHex(modeColor);
+            hlMat.opacity = 0.42;
+          }
+        } else {
+          tv.highlightMesh.visible = false;
+        }
+      }
+    }
+
+    // Reposition dynamic fire PointLights onto the top 4 strongest fires
+    strongFires.sort((a, b) => b.intensity - a.intensity);
+    for (let i = 0; i < this.fireLights.length; i++) {
+      const f = strongFires[i];
+      const light = this.fireLights[i];
+      if (f) {
+        light.position.set(f.x, 0.95, f.z);
+        light.intensity = f.intensity === 3 ? 3.8 : f.intensity === 2 ? 2.5 : 1.4;
+      } else {
+        light.intensity = 0;
+      }
+    }
+
+    // Update Walls, Doors & Windows
+    for (const [key, ev] of this.edgeVisuals.entries()) {
+      const edge = nextState.edges[key];
+      if (!edge) continue;
+      ev.edge = edge;
+
+      if (edge.kind === 'wall' && ev.wallMesh) {
+        ev.wallMesh.visible = edge.wallDamage < 2;
+        if (ev.crackMesh) ev.crackMesh.visible = edge.wallDamage === 1;
+      } else if (edge.kind === 'door' && ev.doorPivot && ev.doorLeaf && ev.lockBar) {
+        const isBreached = edge.doorState === 'breached';
+        const isOpen = edge.doorState === 'open';
+        const isLocked = edge.doorState === 'locked';
+        ev.doorLeaf.visible = !isBreached;
+        ev.lockBar.visible = isLocked;
+        ev.doorPivot.rotation.y = isOpen ? Math.PI * 0.46 : 0;
+        const dMat = ev.doorLeaf.material as THREE.MeshStandardMaterial;
+        dMat.color.setHex(isLocked ? 0x991b1b : isOpen ? 0x16a34a : 0xd97706);
+      } else if (edge.kind === 'window' && ev.windowGlass) {
+        ev.windowGlass.visible = edge.windowState === 'closed';
+      }
+    }
+
+    // Update Firefighters (dynamically spawn reinforcements such as ff_5 when dispatched!)
+    const activeIds = new Set(nextState.firefighters.map((f) => f.id));
+    for (const [id, fv] of this.ffVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.missionGroup.remove(fv.root);
+        this.ffVisuals.delete(id);
+      }
+    }
+    for (const ff of nextState.firefighters) {
+      let fv = this.ffVisuals.get(ff.id);
+      if (!fv) {
+        fv = this.addFirefighterVisual(ff);
+      }
+      const nx = this.gridToWorldX(ff.pos.x);
+      const nz = this.gridToWorldZ(ff.pos.y);
+      const dx = nx - fv.targetX;
+      const dz = nz - fv.targetZ;
+      if (Math.abs(dx) > 0.01 || Math.abs(dz) > 0.01) {
+        fv.facingYaw = Math.atan2(dx, dz);
+      }
+      fv.targetX = nx;
+      fv.targetZ = nz;
+      fv.selectionRing.visible = !isTitleShowcase && ff.id === nextState.selectedFirefighterId;
+      fv.carryIndicator.visible = ff.carryingId !== null;
+      // Tip firefighter sideways if incapacitated!
+      fv.bodyGroup.rotation.z = ff.status === 'incapacitated' ? Math.PI / 2 : 0;
+      fv.bodyGroup.position.y = ff.status === 'incapacitated' ? 0.16 : 0;
+    }
+
+    // Update POIs / Victims
+    for (const poi of nextState.pois) {
+      const pv = this.poiVisuals.get(poi.id);
+      if (!pv) continue;
+      const visible = !poi.rescued && !poi.lost && !poi.carriedBy;
+      pv.root.visible = visible;
+      if (!visible) continue;
+
+      pv.root.position.set(this.gridToWorldX(poi.pos.x), 0, this.gridToWorldZ(poi.pos.y));
+
+      if (poi.revealed) {
+        pv.unknownBeacon.visible = false;
+        pv.thermalBeacon.visible = false;
+        pv.victimGroup.visible = poi.kind === 'victim';
+        pv.statusRing.visible = poi.kind === 'victim';
+        if (poi.kind === 'victim') {
+          const rMat = pv.statusRing.material as THREE.MeshBasicMaterial;
+          rMat.color.setHex(poi.stabilized ? 0x4ade80 : poi.health <= 40 ? 0xef4444 : 0xfbbf24);
+        }
+      } else if (poi.thermalIdentified) {
+        pv.unknownBeacon.visible = false;
+        pv.thermalBeacon.visible = true;
+        pv.victimGroup.visible = false;
+        pv.statusRing.visible = false;
+      } else {
+        pv.unknownBeacon.visible = true;
+        pv.thermalBeacon.visible = false;
+        pv.victimGroup.visible = false;
+        pv.statusRing.visible = false;
+      }
+    }
+
+    // Inspected tile ring
+    if (!isTitleShowcase && nextState.inspectedTile) {
+      this.inspectMesh.visible = true;
+      this.inspectMesh.position.set(
+        this.gridToWorldX(nextState.inspectedTile.x),
+        0.052,
+        this.gridToWorldZ(nextState.inspectedTile.y),
+      );
+    } else {
+      this.inspectMesh.visible = false;
+    }
+
+    if (modeChanged || missionChanged) {
+      this.applyCameraPreset('isometric', missionChanged);
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  public spawnActionFx(fx: SceneActionFx): void {
+    const from = new THREE.Vector3(this.gridToWorldX(fx.from.x), 0.55, this.gridToWorldZ(fx.from.y));
+    const to = new THREE.Vector3(this.gridToWorldX(fx.to.x), 0.35, this.gridToWorldZ(fx.to.y));
+
+    let mesh: THREE.Object3D;
+    if (fx.kind === 'water') {
+      // Pressurized 3D Water Jet Stream cylinder from firefighter to flame!
+      const dist = Math.max(0.3, from.distanceTo(to));
+      const geo = new THREE.CylinderGeometry(0.05, 0.11, dist, 8);
+      geo.rotateX(Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
+      mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(from).lerp(to, 0.5);
+      mesh.lookAt(to);
+    } else if (fx.kind === 'thermal') {
+      const geo = new THREE.RingGeometry(0.3, 0.45, 32);
+      geo.rotateX(-Math.PI / 2);
+      mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.9, side: THREE.DoubleSide }),
+      );
+      mesh.position.set(to.x, 0.18, to.z);
+    } else {
+      const color = fx.kind === 'breach' ? 0xf97316 : fx.kind === 'aid' ? 0x4ade80 : 0xa78bfa;
+      const geo = new THREE.RingGeometry(0.22, 0.36, 24);
+      geo.rotateX(-Math.PI / 2);
+      mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide }),
+      );
+      mesh.position.set(to.x, 0.15, to.z);
+    }
+
+    this.fxGroup.add(mesh);
+    this.activeFxVisuals.push({
+      id: fx.id,
+      mesh,
+      kind: fx.kind,
+      from,
+      to,
+      startedAt: fx.startedAt,
+      durationMs: fx.durationMs,
+    });
+  }
+
+  public triggerTurnEvents(events: TurnEvent[], durationMs: number): void {
+    // Clear previous turn event callouts
+    while (this.turnEventGroup.children.length > 0) {
+      const c = this.turnEventGroup.children.pop()!;
+      this.turnEventGroup.remove(c);
+    }
+    this.turnEventSprites = [];
+    this.turnAnimStartMs = performance.now();
+    this.turnAnimDurationMs = durationMs;
+
+    const seen = new Set<string>();
+    for (const ev of events) {
+      const k = posKey(ev.pos);
+      if (seen.has(k)) continue;
+      seen.add(k);
+
+      const wx = this.gridToWorldX(ev.pos.x);
+      const wz = this.gridToWorldZ(ev.pos.y);
+      const border =
+        ev.severity === 'critical' ? '#EF4444' : ev.severity === 'warning' ? '#F59E0B' : '#38BDF8';
+      const hex =
+        ev.severity === 'critical' ? 0xef4444 : ev.severity === 'warning' ? 0xf59e0b : 0x38bdf8;
+
+      const sprite = createLabelSprite(ev.label, {
+        bg: 'rgba(13, 18, 24, 0.92)',
+        border,
+        color: '#F8FAFC',
+        fontSize: 28,
+        width: 240,
+        height: 52,
+        scaleX: 1.35,
+        scaleY: 0.3,
+      });
+      sprite.position.set(wx, 1.35, wz);
+      this.turnEventGroup.add(sprite);
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.24, 0.36, 24),
+        new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(wx, 0.08, wz);
+      this.turnEventGroup.add(ring);
+
+      this.turnEventSprites.push({ sprite, ring, baseY: 1.35 });
+    }
+  }
+
+  public setCameraViewMode(mode: CameraViewMode): void {
+    this.cameraPresetMode = mode;
+    this.applyCameraPreset(mode, false);
+  }
+
+  public rotateCamera90(): void {
+    this.cameraAzimuthIdx = (this.cameraAzimuthIdx + 1) % 4;
+    this.applyCameraPreset(this.cameraPresetMode, false);
+  }
+
+  public resetCamera(): void {
+    this.cameraAzimuthIdx = 0;
+    this.cameraPresetMode = 'isometric';
+    this.applyCameraPreset('isometric', false);
+  }
+
+  private applyCameraPreset(mode: CameraViewMode, instant: boolean): void {
+    const aspect = this.camera.aspect || 1.6;
+    const isNarrow = aspect < 0.85;
+    const distScale = isNarrow ? 1.88 : 1.0;
+
+    // Slight right shift on desktop Title screen so house shines beside left-third Title lockup
+    const titleShiftX = this.isTitleShowcase && aspect >= 1.1 ? -2.0 : 0;
+    this.desiredTarget.set(titleShiftX, 0, 0.15);
+
+    if (mode === 'top') {
+      this.desiredCamPos.set(titleShiftX, 16.5 * distScale, 1.8 * distScale);
+    } else {
+      const angles = [0.16, Math.PI / 2 + 0.16, Math.PI + 0.16, (Math.PI * 3) / 2 + 0.16];
+      const theta = angles[this.cameraAzimuthIdx] ?? 0.16;
+      const radius = 10.6 * distScale;
+      const height = 10.8 * distScale;
+      this.desiredCamPos.set(
+        titleShiftX + Math.sin(theta) * radius,
+        height,
+        Math.cos(theta) * radius,
+      );
+    }
+
+    if (instant) {
+      this.camera.position.copy(this.desiredCamPos);
+      this.controls.target.copy(this.desiredTarget);
+      this.controls.update();
+      this.transitioningCamera = false;
+    } else {
+      this.transitioningCamera = true;
+    }
+  }
+
+  private raycastGrid(clientX: number, clientY: number): GridPos | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    _v2.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _v2.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_v2, this.camera);
+    const hit = this.raycaster.ray.intersectPlane(_groundPlane, _v3A);
+    if (!hit) return null;
+    return this.worldToGrid(hit.x, hit.z);
+  }
+
+  private updateHoverPath(): void {
+    if (
+      this.isTitleShowcase ||
+      this.state.phase !== 'playing' ||
+      !this.hoveredTile ||
+      this.state.activeMode !== 'move'
+    ) {
+      this.pathLine.visible = false;
+      return;
+    }
+
+    const node = this.reachableTiles.get(posKey(this.hoveredTile));
+    const ff = this.state.firefighters.find((f) => f.id === this.state.selectedFirefighterId);
+    if (!node || !ff) {
+      this.pathLine.visible = false;
+      return;
+    }
+
+    const pts: THREE.Vector3[] = [
+      new THREE.Vector3(this.gridToWorldX(ff.pos.x), 0.12, this.gridToWorldZ(ff.pos.y)),
+      ...node.path.map((p) => new THREE.Vector3(this.gridToWorldX(p.x), 0.12, this.gridToWorldZ(p.y))),
+    ];
+    this.pathLine.geometry.dispose();
+    this.pathLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    this.pathLine.visible = true;
+  }
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (this.isTitleShowcase) return;
+    this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.pointerDownBtn = e.button;
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (this.isTitleShowcase) return;
+    const tile = this.raycastGrid(e.clientX, e.clientY);
+    this.hoveredTile = tile;
+    if (tile) {
+      this.hoverMesh.visible = true;
+      this.hoverMesh.position.set(this.gridToWorldX(tile.x), 0.048, this.gridToWorldZ(tile.y));
+    } else {
+      this.hoverMesh.visible = false;
+    }
+    this.updateHoverPath();
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    if (this.isTitleShowcase) return;
+    const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+    if (dist > 8) return; // User dragged camera — ignore as click
+
+    const tile = this.raycastGrid(e.clientX, e.clientY);
+    if (!tile) return;
+
+    if (this.pointerDownBtn === 0) {
+      this.onTileClick(tile);
+    } else if (this.pointerDownBtn === 2) {
+      this.onTileRightClick(tile);
+    }
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      this.keysHeld.add(e.key);
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keysHeld.delete(e.key);
+  };
+
+  private onBlur = () => {
+    this.keysHeld.clear();
+  };
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+  }
+
+  private handleResize(): void {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(300, Math.floor(rect.width));
+    const h = Math.max(240, Math.floor(rect.height));
+    const prevNarrow = (this.camera.aspect || 1.6) < 0.85;
+    const nextAspect = w / h;
+    this.camera.aspect = nextAspect;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+    if (this.isTitleShowcase || prevNarrow !== nextAspect < 0.85) {
+      this.applyCameraPreset(this.isTitleShowcase ? 'isometric' : this.cameraPresetMode, true);
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private afterDraw(cb: () => void): void {
+    if (this.disposed) return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) return;
+        const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (status === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = window.setTimeout(cb, 80);
+    }
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - this.lastTickMs) / 1000);
+    this.lastTickMs = now;
+    this.elapsedSec += dt;
+    const t = this.elapsedSec;
+
+    // 1. Title screen gentle live showcase orbit; Gameplay smooth camera damping & Arrow pan
+    if (this.isTitleShowcase) {
+      const orbitAngle = 0.25 + Math.sin(t * 0.22) * 0.26;
+      const dist = this.camera.aspect < 0.85 ? 16.2 : 11.4;
+      const shiftX = this.camera.aspect >= 1.1 ? -1.9 : 0;
+      this.camera.position.set(
+        shiftX + Math.sin(orbitAngle) * dist,
+        10.2 + Math.sin(t * 0.35) * 0.4,
+        Math.cos(orbitAngle) * dist,
+      );
+      this.camera.lookAt(shiftX, 0.2, 0.1);
+    } else {
+      if (this.transitioningCamera) {
+        const alpha = 1 - Math.exp(-8 * dt);
+        this.camera.position.lerp(this.desiredCamPos, alpha);
+        this.controls.target.lerp(this.desiredTarget, alpha);
+        if (
+          this.camera.position.distanceTo(this.desiredCamPos) < 0.05 &&
+          this.controls.target.distanceTo(this.desiredTarget) < 0.05
+        ) {
+          this.transitioningCamera = false;
+        }
+      }
+
+      // Arrow keys pan camera smoothly across the floorplan
+      if (this.keysHeld.size > 0) {
+        const panSpeed = 7.5 * dt;
+        let px = 0;
+        let pz = 0;
+        if (this.keysHeld.has('ArrowLeft')) px -= panSpeed;
+        if (this.keysHeld.has('ArrowRight')) px += panSpeed;
+        if (this.keysHeld.has('ArrowUp')) pz -= panSpeed;
+        if (this.keysHeld.has('ArrowDown')) pz += panSpeed;
+        if (px !== 0 || pz !== 0) {
+          this.transitioningCamera = false;
+          _v3B.set(px, 0, pz);
+          this.camera.position.add(_v3B);
+          this.controls.target.add(_v3B);
+          this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -5, 5);
+          this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -4, 4);
+        }
+      }
+
+      this.controls.update();
+    }
+
+    // 2. Smooth Firefighter Kinematics (exponential walk + gentle breathing + selection pulse)
+    const moveAlpha = 1 - Math.exp(-12 * dt);
+    for (const fv of this.ffVisuals.values()) {
+      const dx = fv.targetX - fv.worldX;
+      const dz = fv.targetZ - fv.worldZ;
+      const moving = Math.hypot(dx, dz) > 0.02;
+      fv.worldX += dx * moveAlpha;
+      fv.worldZ += dz * moveAlpha;
+      fv.root.position.set(fv.worldX, 0, fv.worldZ);
+
+      // Smoothly rotate facing direction
+      const curY = fv.bodyGroup.rotation.y;
+      let diff = fv.facingYaw - curY;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      fv.bodyGroup.rotation.y += diff * Math.min(1, dt * 12);
+
+      // Subtle walk hop when moving
+      if (fv.bodyGroup.rotation.z === 0) {
+        fv.bodyGroup.position.y = moving ? Math.abs(Math.sin(t * 14)) * 0.08 : 0;
+      }
+
+      if (fv.selectionRing.visible) {
+        const pulse = 1 + 0.07 * Math.sin(t * 5.5);
+        fv.selectionRing.scale.set(pulse, pulse, 1);
+      }
+      if (fv.carryIndicator.visible) {
+        fv.carryIndicator.rotation.y = t * 2.5;
+      }
+    }
+
+    // 3. Fire Flicker, Smoke Drift, ABT Emergency Beacons, POI Bobbing
+    for (let y = 0; y < this.tileVisuals.length; y++) {
+      const row = this.tileVisuals[y];
+      for (let x = 0; x < row.length; x++) {
+        const tv = row[x];
+        if (tv.fireGroup.visible) {
+          tv.flameCones.forEach((cone, idx) => {
+            const ph = t * 8.5 + x * 1.9 + y * 2.7 + idx * 2.1;
+            const sy = 0.85 + 0.28 * Math.sin(ph);
+            const sx = 0.9 + 0.14 * Math.cos(ph * 1.2);
+            cone.scale.set(sx, sy, sx);
+            cone.rotation.y = ph * 0.4;
+          });
+        }
+        if (tv.emberMesh.visible) {
+          const ep = 0.8 + 0.25 * Math.sin(t * 4.5 + x + y);
+          tv.emberMesh.scale.set(ep, 1, ep);
+        }
+        for (let s = 0; s < tv.smokeSprites.length; s++) {
+          const sp = tv.smokeSprites[s];
+          if (!sp.visible) continue;
+          sp.position.y = 0.94 + s * 0.34 + Math.sin(t * 1.1 + x + y + s) * 0.08;
+        }
+      }
+    }
+
+    // Flicker active firelights subtly
+    for (let i = 0; i < this.fireLights.length; i++) {
+      const fl = this.fireLights[i];
+      if (fl.intensity > 0) {
+        fl.position.y = 0.9 + Math.sin(t * 9 + i * 2.2) * 0.12;
+      }
+    }
+
+    // ABT-04 alternating red/blue strobe beacons
+    if (this.fireTruck) {
+      const phase = Math.sin(t * 9) > 0;
+      (this.fireTruck.beaconRed.material as THREE.MeshStandardMaterial).emissiveIntensity = phase ? 2.4 : 0.2;
+      (this.fireTruck.beaconBlue.material as THREE.MeshStandardMaterial).emissiveIntensity = phase ? 0.2 : 2.4;
+    }
+
+    // POI gentle bobbing
+    for (const pv of this.poiVisuals.values()) {
+      if (!pv.root.visible) continue;
+      if (pv.unknownBeacon.visible) {
+        pv.unknownBeacon.position.y = Math.sin(t * 3.2) * 0.06;
+      }
+      if (pv.thermalBeacon.visible) {
+        pv.thermalBeacon.rotation.y = t * 2.2;
+      }
+    }
+
+    // 4. Update Active Action FX
+    for (let i = this.activeFxVisuals.length - 1; i >= 0; i--) {
+      const fx = this.activeFxVisuals[i];
+      const progress = (now - fx.startedAt) / fx.durationMs;
+      if (progress >= 1) {
+        this.fxGroup.remove(fx.mesh);
+        this.activeFxVisuals.splice(i, 1);
+        continue;
+      }
+      const alpha = 1 - progress;
+      if (fx.kind === 'thermal') {
+        const sc = 1 + progress * 6.5;
+        fx.mesh.scale.set(sc, sc, 1);
+      } else if (fx.kind !== 'water') {
+        const sc = 1 + progress * 1.8;
+        fx.mesh.scale.set(sc, sc, 1);
+      }
+      const m = (fx.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+      if (m) m.opacity = alpha * 0.9;
+    }
+
+    // 5. Update Turn Evolution Event Callouts
+    if (this.turnEventSprites.length > 0 && this.turnAnimStartMs > 0) {
+      const prog = (now - this.turnAnimStartMs) / this.turnAnimDurationMs;
+      if (prog >= 1) {
+        while (this.turnEventGroup.children.length > 0) {
+          this.turnEventGroup.remove(this.turnEventGroup.children.pop()!);
+        }
+        this.turnEventSprites = [];
+      } else {
+        const fade = prog < 0.72 ? 1 : (1 - prog) / 0.28;
+        for (const item of this.turnEventSprites) {
+          item.sprite.position.y = item.baseY + prog * 0.55;
+          (item.sprite.material as THREE.SpriteMaterial).opacity = fade;
+          const rs = 1 + prog * 1.5;
+          item.ring.scale.set(rs, rs, 1);
+          (item.ring.material as THREE.MeshBasicMaterial).opacity = fade * 0.85;
+        }
+      }
+    }
+
+    // 6. Render & Pace Next Frame
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = window.requestAnimationFrame(this.tick);
+    }
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    window.cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.resizeObserver.disconnect();
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+
+    this.controls.dispose();
+    this.textures.dispose();
+    this.envRT.dispose();
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}

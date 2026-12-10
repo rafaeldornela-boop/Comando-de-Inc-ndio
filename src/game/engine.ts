@@ -1,0 +1,345 @@
+import { applyRosterToMissionFirefighters, CampaignState } from './campaign';
+import { simulateFireAndSmokeTurn } from './fire';
+import { simulateHazardsTurn } from './hazards';
+import { MISSION_RESIDENCIA_ALMEIDA, MissionBlueprint } from './missions';
+import {
+  ActionMode,
+  CommandGrade,
+  GamePhase,
+  GridPos,
+  MissionOutcome,
+  OutcomeClassification,
+  TacticalGameState,
+} from './types';
+import { recomputeVisibility } from './visibility';
+
+export function countActiveFires(state: TacticalGameState): number {
+  let count = 0;
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      if (state.tiles[y][x].fire > 0) count += 1;
+    }
+  }
+  return count;
+}
+
+export function countActiveEmbers(state: TacticalGameState): number {
+  let count = 0;
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      if (state.tiles[y][x].ember) count += 1;
+    }
+  }
+  return count;
+}
+
+export function countActiveGas(state: TacticalGameState): number {
+  let count = 0;
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      if ((state.tiles[y][x].gas ?? 0) > 0) count += 1;
+    }
+  }
+  return count;
+}
+
+export function getVictimStats(state: TacticalGameState): {
+  total: number;
+  rescued: number;
+  lost: number;
+  remaining: number;
+} {
+  const victims = state.pois.filter((p) => p.kind === 'victim');
+  const rescued = victims.filter((v) => v.rescued).length;
+  const lost = victims.filter((v) => v.lost).length;
+  return {
+    total: victims.length,
+    rescued,
+    lost,
+    remaining: victims.length - rescued - lost,
+  };
+}
+
+export function createInitialMissionState(
+  blueprint: MissionBlueprint = MISSION_RESIDENCIA_ALMEIDA,
+  initialPhase: GamePhase = 'title',
+  campaign?: CampaignState,
+): TacticalGameState {
+  const rawFirefighters = blueprint.createFirefighters();
+  const firefighters = campaign
+    ? applyRosterToMissionFirefighters(rawFirefighters, campaign)
+    : rawFirefighters;
+
+  const base: TacticalGameState = {
+    phase: initialPhase,
+    mission: blueprint.config,
+    turn: 1,
+    rngState: blueprint.config.seed,
+    width: blueprint.config.width,
+    height: blueprint.config.height,
+    tiles: blueprint.createTiles(),
+    edges: blueprint.createEdges(),
+    firefighters,
+    pois: blueprint.createPois(),
+    selectedFirefighterId: firefighters[0]?.id ?? 'ff_1',
+    activeMode: 'move',
+    inspectedTile: null,
+    structuralIntegrity: blueprint.config.maxStructuralIntegrity,
+    maxStructuralIntegrity: blueprint.config.maxStructuralIntegrity,
+    reinforcementCalled: false,
+    neighborDamaged: false,
+    hazardsIsolated: 0,
+    surprisesDiscovered: [],
+    fieldAlert: null,
+    hardcoreMode: campaign?.hardcoreMode ?? false,
+    lastTurnEvents: [],
+    actionLog: [
+      `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição posicionada junto à viatura ABT.`,
+      blueprint.config.uncertaintyHint ?? 'Explore com cautela — informações do despacho são preliminares.',
+    ],
+    outcome: null,
+  };
+
+  return recomputeVisibility(base);
+}
+
+export function selectFirefighter(state: TacticalGameState, ffId: string): TacticalGameState {
+  const exists = state.firefighters.find((f) => f.id === ffId);
+  if (!exists) return state;
+  return {
+    ...state,
+    selectedFirefighterId: ffId,
+    activeMode: 'move',
+  };
+}
+
+export function setActionMode(state: TacticalGameState, mode: ActionMode): TacticalGameState {
+  return {
+    ...state,
+    activeMode: mode,
+  };
+}
+
+export function setInspectedTile(state: TacticalGameState, pos: GridPos | null): TacticalGameState {
+  return {
+    ...state,
+    inspectedTile: pos,
+  };
+}
+
+export function dismissFieldAlert(state: TacticalGameState): TacticalGameState {
+  return {
+    ...state,
+    fieldAlert: null,
+  };
+}
+
+export function buildOutcomeSnapshot(
+  state: TacticalGameState,
+  result: 'victory' | 'defeat',
+  reason: string,
+): MissionOutcome {
+  const victimStats = getVictimStats(state);
+  const activeFires = countActiveFires(state);
+  const operational = state.firefighters.filter((f) => f.status === 'operational').length;
+  const injured = state.firefighters.filter((f) => f.status === 'injured').length;
+  const down = state.firefighters.filter((f) => f.status === 'incapacitated').length;
+  const integrityPct = Math.round((state.structuralIntegrity / state.maxStructuralIntegrity) * 100);
+  const neighborDamaged = Boolean(state.neighborDamaged);
+  const hazardsIsolated = state.hazardsIsolated ?? 0;
+
+  // Multi-factor Tactical Command Score (0–100)
+  let score = 0;
+  if (result === 'victory') {
+    score = 55;
+    score += Math.round((victimStats.rescued / Math.max(1, victimStats.total)) * 20);
+    score += Math.round(integrityPct * 0.15);
+    score += Math.min(10, hazardsIsolated * 5);
+    if (state.turn <= 8) score += 8;
+    else if (state.turn <= 12) score += 4;
+    if (injured > 0) score -= injured * 6;
+    if (down > 0) score -= down * 15;
+    if (neighborDamaged) score -= 18;
+    score = Math.max(40, Math.min(100, score));
+  } else {
+    score = Math.round((victimStats.rescued / Math.max(1, victimStats.total)) * 35);
+    score += Math.min(10, hazardsIsolated * 4);
+    score = Math.max(5, Math.min(54, score));
+  }
+
+  let grade: CommandGrade;
+  let classification: OutcomeClassification;
+  if (result === 'defeat') {
+    if (victimStats.rescued > 0 && victimStats.rescued >= victimStats.total - 1 && down === 0) {
+      grade = 'C';
+      classification = 'Sucesso Parcial';
+    } else {
+      grade = 'F';
+      classification = 'Falha Operacional';
+    }
+  } else if (score >= 90 && !neighborDamaged && down === 0) {
+    grade = 'S';
+    classification = 'Sucesso Exemplar';
+  } else if (score >= 78 && !neighborDamaged) {
+    grade = 'A';
+    classification = 'Operação Concluída';
+  } else if (score >= 62) {
+    grade = 'B';
+    classification = 'Operação Concluída';
+  } else {
+    grade = 'C';
+    classification = 'Sucesso Parcial';
+  }
+
+  const decisionsSummary: string[] = [];
+  if (victimStats.rescued === victimStats.total) {
+    decisionsSummary.push(`Evacuação total: ${victimStats.rescued}/${victimStats.total} vítimas salvas.`);
+  } else {
+    decisionsSummary.push(`Evacuação incompleta: ${victimStats.rescued}/${victimStats.total} salvas (${victimStats.lost} perdida(s)).`);
+  }
+  if (hazardsIsolated > 0) {
+    decisionsSummary.push(`${hazardsIsolated} risco(s) crítico(s) de gás, energia ou inflamáveis isolado(s).`);
+  }
+  if (state.mission.hasNeighborExposure) {
+    decisionsSummary.push(
+      neighborDamaged
+        ? 'Propagação atingiu o imóvel vizinho na divisa leste.'
+        : 'Imóvel vizinho preservado sem propagação lateral.',
+    );
+  }
+  if (down > 0) {
+    decisionsSummary.push(`${down} bombeiro(s) incapacitado(s) durante a ocorrência.`);
+  } else if (injured > 0) {
+    decisionsSummary.push(`${injured} bombeiro(s) retornam ao Quartel feridos para recuperação.`);
+  } else {
+    decisionsSummary.push('Toda a guarnição manteve integridade operacional.');
+  }
+
+  const xpEarnedPerFirefighter =
+    result === 'victory'
+      ? grade === 'S'
+        ? 95
+        : grade === 'A'
+          ? 75
+          : 60
+      : Math.max(25, victimStats.rescued * 25);
+
+  return {
+    result,
+    reason,
+    grade,
+    classification,
+    score,
+    turnsTaken: state.turn,
+    victimsRescued: victimStats.rescued,
+    victimsTotal: victimStats.total,
+    victimsLost: victimStats.lost,
+    structuralIntegrityPct: integrityPct,
+    activeFiresRemaining: activeFires,
+    firefightersOperational: operational + injured,
+    firefightersInjured: injured,
+    firefightersDown: down,
+    firefightersTotal: state.firefighters.length,
+    neighborDamaged,
+    hazardsIsolated,
+    xpEarnedPerFirefighter,
+    decisionsSummary,
+  };
+}
+
+/**
+ * Evaluates Victory & Defeat conditions.
+ */
+export function evaluateMissionOutcome(state: TacticalGameState): TacticalGameState {
+  if (state.phase === 'victory' || state.phase === 'defeat') return state;
+
+  const victims = getVictimStats(state);
+  const operationalFfs = state.firefighters.filter((f) => f.status !== 'incapacitated').length;
+
+  if (state.structuralIntegrity <= 0) {
+    return {
+      ...state,
+      phase: 'defeat',
+      outcome: buildOutcomeSnapshot(
+        state,
+        'defeat',
+        'A estrutura colapsou sob o calor extremo e danos acumulados do incêndio.',
+      ),
+    };
+  }
+
+  if (victims.lost > 0) {
+    return {
+      ...state,
+      phase: 'defeat',
+      outcome: buildOutcomeSnapshot(
+        state,
+        'defeat',
+        'Uma das vítimas não resistiu às chamas, fumaça ou gás antes de ser evacuada.',
+      ),
+    };
+  }
+
+  if (operationalFfs === 0) {
+    return {
+      ...state,
+      phase: 'defeat',
+      outcome: buildOutcomeSnapshot(
+        state,
+        'defeat',
+        'Toda a guarnição ficou incapacitada durante a operação.',
+      ),
+    };
+  }
+
+  const activeFires = countActiveFires(state);
+  if (victims.rescued >= victims.total && activeFires === 0) {
+    return {
+      ...state,
+      phase: 'victory',
+      outcome: buildOutcomeSnapshot(
+        state,
+        'victory',
+        'Todas as vítimas foram resgatadas com segurança e o incêndio foi totalmente extinto!',
+      ),
+    };
+  }
+
+  return state;
+}
+
+/**
+ * Ends the player planning phase, advances fire/smoke/gas/electrical/structure & hazards,
+ * increments turn counter, refreshes AP, and checks win/loss conditions.
+ */
+export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
+  if (state.phase !== 'playing') return state;
+
+  const fireStep = simulateFireAndSmokeTurn(state);
+  const hazardStep = simulateHazardsTurn(fireStep.state);
+
+  const allEvents = [...fireStep.events, ...hazardStep.events];
+  const eventSummaries = allEvents.slice(0, 5).map((e) => `${e.label} ${e.detail}`);
+
+  let next: TacticalGameState = {
+    ...hazardStep.state,
+    turn: state.turn + 1,
+    activeMode: 'move',
+    lastTurnEvents: allEvents,
+    actionLog: [
+      `— Turno ${state.turn + 1} iniciado (${allEvents.length} evento(s) ambiental(is)) —`,
+      ...eventSummaries,
+      ...state.actionLog,
+    ].slice(0, 18),
+  };
+
+  const currentFf = next.firefighters.find((f) => f.id === next.selectedFirefighterId);
+  if (!currentFf || currentFf.status === 'incapacitated') {
+    const firstOp = next.firefighters.find((f) => f.status !== 'incapacitated');
+    if (firstOp) next.selectedFirefighterId = firstOp.id;
+  }
+
+  next = recomputeVisibility(next);
+  next = evaluateMissionOutcome(next);
+  return next;
+}

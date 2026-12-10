@@ -1,0 +1,6 @@
+{
+  "name": "Comando de Incêndio",
+  "description": "Jogo tático por turnos em planta baixa onde você comanda individualmente uma guarnição de quatro bombeiros durante ocorrências de incêndio, fumaça dinâmica e salvamento.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

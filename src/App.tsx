@@ -1,0 +1,647 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { soundEngine } from './audio/soundEngine';
+import { OutcomeModal, PauseModal } from './components/GameModals';
+import { StationScreen } from './components/StationScreen';
+import { TacticalBottomDock, TacticalOverlays, TacticalTopBar } from './components/TacticalHUD';
+import { TitleScreen } from './components/TitleScreen';
+import { SceneActionFx } from './scene3d/TacticalScene3D';
+import { TacticalViewport3D } from './scene3d/TacticalViewport3D';
+import {
+  getSelectedFirefighter,
+  performBreach,
+  performCallReinforcement,
+  performCarryOrDrop,
+  performFightFire,
+  performFirstAid,
+  performInspect,
+  performIsolate,
+  performMove,
+  performProtect,
+  performResupply,
+  performSupport,
+  performThermalScan,
+  performToggleEdge,
+  performTradeEquipment,
+  toggleFirefighterSquad,
+  toggleScba,
+} from './game/actions';
+import {
+  applyMissionOutcomeToCampaign,
+  CampaignState,
+  loadCampaignState,
+  recruitReplacementForKia,
+  toggleCampaignHardcore,
+  trainFirefighterAtStation,
+  treatFirefighterAtStation,
+  unlockPerkForFirefighter,
+} from './game/campaign';
+import {
+  createInitialMissionState,
+  dismissFieldAlert,
+  endPlayerTurn,
+  evaluateMissionOutcome,
+  selectFirefighter,
+  setActionMode,
+  setInspectedTile,
+} from './game/engine';
+import { posEqual } from './game/map';
+import { getMissionById, MISSION_RESIDENCIA_ALMEIDA } from './game/missions';
+import { loadMissionRecord, saveMissionVictory, SavedRecord } from './game/storage';
+import {
+  ActionMode,
+  ActionResult,
+  FirefighterPerkId,
+  GridPos,
+  TacticalGameState,
+  TurnEvent,
+} from './game/types';
+
+const TURN_ANIMATION_MS = 1250;
+
+function checkAutostart(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('autostart') === '1';
+}
+
+export function App() {
+  const [campaign, setCampaign] = useState<CampaignState>(() => loadCampaignState());
+  const [activeMissionId, setActiveMissionId] = useState<string>(
+    MISSION_RESIDENCIA_ALMEIDA.config.id,
+  );
+  const [gameState, setGameState] = useState<TacticalGameState>(() =>
+    createInitialMissionState(
+      MISSION_RESIDENCIA_ALMEIDA,
+      checkAutostart() ? 'playing' : 'title',
+      loadCampaignState(),
+    ),
+  );
+  const [record, setRecord] = useState<SavedRecord>(() =>
+    loadMissionRecord(MISSION_RESIDENCIA_ALMEIDA.config.id),
+  );
+  const [muted, setMuted] = useState(false);
+  const [showLogDrawer, setShowLogDrawer] = useState(false);
+  const [feedbackText, setFeedbackText] = useState(
+    'Selecione um bombeiro (1–4) e clique no mapa para movimentar ou executar ações.',
+  );
+
+  // Visual 3D FX & turn-evolution animation state
+  const [latestFx, setLatestFx] = useState<SceneActionFx | null>(null);
+  const [turnAnimEvents, setTurnAnimEvents] = useState<TurnEvent[]>([]);
+  const [turnAnimNonce, setTurnAnimNonce] = useState(0);
+  const [isTurnAnimating, setIsTurnAnimating] = useState(false);
+  const turnTimerRef = useRef<number | null>(null);
+  const outcomeAppliedRef = useRef<boolean>(false);
+
+  // Sync body[data-state] for accessibility & deterministic state tracking
+  useEffect(() => {
+    const bodyState =
+      gameState.phase === 'victory' || gameState.phase === 'defeat'
+        ? 'gameover'
+        : gameState.phase;
+    document.body.dataset.state = bodyState;
+  }, [gameState.phase]);
+
+  // Cleanup timer on unmount
+  useEffect(() => {
+    return () => {
+      if (turnTimerRef.current !== null) {
+        window.clearTimeout(turnTimerRef.current);
+      }
+    };
+  }, []);
+
+  const finalizeMissionOutcome = useCallback((evaluated: TacticalGameState) => {
+    if (outcomeAppliedRef.current) return;
+    if ((evaluated.phase === 'victory' || evaluated.phase === 'defeat') && evaluated.outcome) {
+      outcomeAppliedRef.current = true;
+      if (evaluated.phase === 'victory') {
+        soundEngine.play('victory');
+        setRecord(saveMissionVictory(evaluated.mission.id, evaluated.outcome));
+      } else {
+        soundEngine.play('defeat');
+      }
+      setCampaign((prev) => applyMissionOutcomeToCampaign(prev, evaluated));
+    }
+  }, []);
+
+  const pushFx = useCallback(
+    (kind: SceneActionFx['kind'], from: GridPos, to: GridPos, durationMs = 480) => {
+      const id = `${Date.now()}_${Math.random()}`;
+      setLatestFx({ id, kind, from, to, startedAt: performance.now(), durationMs });
+    },
+    [],
+  );
+
+  const startMission = useCallback(
+    (missionIdOverride?: string) => {
+      if (turnTimerRef.current !== null) {
+        window.clearTimeout(turnTimerRef.current);
+        turnTimerRef.current = null;
+      }
+      const targetId = missionIdOverride ?? activeMissionId;
+      const blueprint = getMissionById(targetId);
+      setActiveMissionId(blueprint.config.id);
+      setRecord(loadMissionRecord(blueprint.config.id));
+      outcomeAppliedRef.current = false;
+      setIsTurnAnimating(false);
+      setTurnAnimEvents([]);
+      setTurnAnimNonce(0);
+      setLatestFx(null);
+      setShowLogDrawer(false);
+      const fresh = createInitialMissionState(blueprint, 'playing', campaign);
+      setGameState(fresh);
+      setFeedbackText(
+        `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição pronta. Divida equipes (Alfa/Bravo), isole riscos e inicie o salvamento.`,
+      );
+      soundEngine.play('select');
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    },
+    [activeMissionId, campaign],
+  );
+
+  const openStation = useCallback(() => {
+    if (turnTimerRef.current !== null) {
+      window.clearTimeout(turnTimerRef.current);
+      turnTimerRef.current = null;
+    }
+    setIsTurnAnimating(false);
+    setShowLogDrawer(false);
+    soundEngine.play('select');
+    setGameState((prev) => ({ ...prev, phase: 'station' }));
+  }, []);
+
+  const returnToTitle = useCallback(() => {
+    if (turnTimerRef.current !== null) {
+      window.clearTimeout(turnTimerRef.current);
+      turnTimerRef.current = null;
+    }
+    setIsTurnAnimating(false);
+    const blueprint = getMissionById(activeMissionId);
+    setGameState(createInitialMissionState(blueprint, 'title', campaign));
+  }, [activeMissionId, campaign]);
+
+  const handleTogglePause = useCallback(() => {
+    setGameState((prev) => {
+      if (prev.phase === 'playing') return { ...prev, phase: 'paused' };
+      if (prev.phase === 'paused') return { ...prev, phase: 'playing' };
+      return prev;
+    });
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    const nextMuted = soundEngine.toggleMute();
+    setMuted(nextMuted);
+  }, []);
+
+  const applyActionResult = useCallback(
+    (res: ActionResult, fromPos: GridPos, fxKind?: SceneActionFx['kind']) => {
+      setFeedbackText(res.message);
+      if (res.sound) soundEngine.play(res.sound);
+      if (res.ok && res.fxPos && fxKind) {
+        pushFx(fxKind, fromPos, res.fxPos, fxKind === 'thermal' ? 680 : 420);
+      }
+      if (res.ok) {
+        const evaluated = evaluateMissionOutcome(res.state);
+        setGameState(evaluated);
+        finalizeMissionOutcome(evaluated);
+      }
+    },
+    [pushFx, finalizeMissionOutcome],
+  );
+
+  const handleSelectFirefighter = useCallback((id: string) => {
+    soundEngine.play('select');
+    setGameState((prev) => {
+      const ff = prev.firefighters.find((f) => f.id === id);
+      if (ff) {
+        setFeedbackText(
+          `${ff.name} (${ff.squad === 'bravo' ? 'Eq. Bravo' : 'Eq. Alfa'} · ${ff.ap}/${ff.maxAp} PA · ${ff.archetype ?? ff.specialtyLabel}).`,
+        );
+      }
+      return selectFirefighter(prev, id);
+    });
+  }, []);
+
+  const handleSelectMode = useCallback((mode: ActionMode) => {
+    soundEngine.play('select');
+    setGameState((prev) => setActionMode(prev, mode));
+    const hints: Record<ActionMode, string> = {
+      move: 'Clique em uma célula destacada em azul para deslocar o bombeiro.',
+      hose: 'Clique em um foco de incêndio ou brasa em linha reta (alcance até 2 células).',
+      extinguisher: 'Clique em um foco adjacente ou na sua própria célula para usar o extintor.',
+      protect: 'Clique em uma célula ou passagem adjacente para criar linha de contenção úmida (bloqueia avanço do fogo).',
+      isolate: 'Clique em quadro elétrico, registro de gás ou inflamável adjacente/local para isolar o risco.',
+      door: 'Clique no cômodo através de uma porta ou janela adjacente para abrir ou fechar.',
+      breach: 'Clique em uma porta trancada, janela, parede interna ou escombros adjacentes.',
+      inspect: 'Clique em um ponto suspeito (?) ou cômodo adjacente para investigar.',
+      thermal: 'Clique na posição atual ou direção adjacente para varredura térmica através da fumaça.',
+      first_aid: 'Clique em uma vítima revelada ou colega ferido adjacente para prestar socorro.',
+      carry: 'Clique em uma vítima revelada ou bombeiro incapacitado adjacente para carregar/soltar.',
+      trade: 'Clique em um bombeiro adjacente para transferir sua ferramenta principal.',
+      support: 'Clique em um aliado até 3 células para conceder +1 PA neste turno.',
+    };
+    setFeedbackText(hints[mode]);
+  }, []);
+
+  const handleTileClick = useCallback(
+    (pos: GridPos) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const selectedFf = getSelectedFirefighter(gameState);
+      if (!selectedFf) return;
+
+      // In Move mode, clicking directly on another operational firefighter selects them quickly
+      if (gameState.activeMode === 'move') {
+        const clickedFf = gameState.firefighters.find(
+          (f) => posEqual(f.pos, pos) && f.id !== selectedFf.id && f.status !== 'incapacitated',
+        );
+        if (clickedFf) {
+          handleSelectFirefighter(clickedFf.id);
+          return;
+        }
+      }
+
+      let res: ActionResult;
+      let fxKind: SceneActionFx['kind'] | undefined;
+
+      switch (gameState.activeMode) {
+        case 'move':
+          res = performMove(gameState, selectedFf.id, pos);
+          break;
+        case 'hose':
+          res = performFightFire(gameState, selectedFf.id, pos, 'hose');
+          fxKind = 'water';
+          break;
+        case 'extinguisher':
+          res = performFightFire(gameState, selectedFf.id, pos, 'extinguisher');
+          fxKind = 'water';
+          break;
+        case 'protect':
+          res = performProtect(gameState, selectedFf.id, pos);
+          fxKind = 'water';
+          break;
+        case 'isolate':
+          res = performIsolate(gameState, selectedFf.id, pos);
+          fxKind = 'support';
+          break;
+        case 'door':
+          res = performToggleEdge(gameState, selectedFf.id, pos);
+          break;
+        case 'breach':
+          res = performBreach(gameState, selectedFf.id, pos);
+          fxKind = 'breach';
+          break;
+        case 'inspect':
+          res = performInspect(gameState, selectedFf.id, pos);
+          fxKind = 'aid';
+          break;
+        case 'thermal':
+          res = performThermalScan(gameState, selectedFf.id, pos);
+          fxKind = 'thermal';
+          break;
+        case 'first_aid':
+          res = performFirstAid(gameState, selectedFf.id, pos);
+          fxKind = 'aid';
+          break;
+        case 'carry':
+          res = performCarryOrDrop(gameState, selectedFf.id, pos);
+          fxKind = 'aid';
+          break;
+        case 'trade':
+          res = performTradeEquipment(gameState, selectedFf.id, pos);
+          fxKind = 'support';
+          break;
+        case 'support':
+          res = performSupport(gameState, selectedFf.id, pos);
+          fxKind = 'support';
+          break;
+      }
+
+      applyActionResult(res, selectedFf.pos, fxKind);
+    },
+    [gameState, isTurnAnimating, handleSelectFirefighter, applyActionResult],
+  );
+
+  const handleTileRightClick = useCallback((pos: GridPos) => {
+    setGameState((prev) => setInspectedTile(prev, pos));
+  }, []);
+
+  const handleResupply = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const ff = getSelectedFirefighter(gameState);
+    if (!ff) return;
+    const res = performResupply(gameState, ff.id);
+    applyActionResult(res, ff.pos, 'aid');
+  }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleToggleScba = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const ff = getSelectedFirefighter(gameState);
+    if (!ff) return;
+    const res = toggleScba(gameState, ff.id);
+    applyActionResult(res, ff.pos);
+  }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleToggleSquad = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const ff = getSelectedFirefighter(gameState);
+    if (!ff) return;
+    const res = toggleFirefighterSquad(gameState, ff.id);
+    applyActionResult(res, ff.pos);
+  }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleCallReinforcement = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const res = performCallReinforcement(gameState);
+    const spawnPos = res.fxPos ?? { x: 0, y: 0 };
+    applyActionResult(res, spawnPos, 'support');
+  }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleDismissFieldAlert = useCallback(() => {
+    setGameState((prev) => dismissFieldAlert(prev));
+  }, []);
+
+  const handleEndTurn = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+
+    soundEngine.play('turn_end');
+    setIsTurnAnimating(true);
+
+    const nextState = endPlayerTurn(gameState);
+    setGameState(nextState);
+    setTurnAnimEvents(nextState.lastTurnEvents);
+    setTurnAnimNonce((n) => n + 1);
+
+    const hasCritical = nextState.lastTurnEvents.some((e) => e.severity === 'critical');
+    if (hasCritical) {
+      soundEngine.play('alarm');
+    } else if (nextState.lastTurnEvents.length > 0) {
+      soundEngine.play('fire_spread');
+    }
+
+    if (nextState.lastTurnEvents.length > 0) {
+      const top = nextState.lastTurnEvents[0];
+      setFeedbackText(
+        `Turno ${nextState.turn}: ${top.label} — ${top.detail} (${nextState.lastTurnEvents.length} evento(s) no ambiente).`,
+      );
+    } else {
+      setFeedbackText(`Turno ${nextState.turn} iniciado. Ambiente estabilizado neste ciclo.`);
+    }
+
+    finalizeMissionOutcome(nextState);
+
+    turnTimerRef.current = window.setTimeout(() => {
+      setIsTurnAnimating(false);
+    }, TURN_ANIMATION_MS);
+  }, [gameState, isTurnAnimating, finalizeMissionOutcome]);
+
+  // Station HQ Campaign Handlers
+  const handleToggleHardcore = useCallback(() => {
+    soundEngine.play('select');
+    setCampaign((prev) => toggleCampaignHardcore(prev));
+  }, []);
+
+  const handleTreat = useCallback((ffId: string) => {
+    soundEngine.play('medkit');
+    setCampaign((prev) => treatFirefighterAtStation(prev, ffId));
+  }, []);
+
+  const handleTrain = useCallback((ffId: string) => {
+    soundEngine.play('support');
+    setCampaign((prev) => trainFirefighterAtStation(prev, ffId));
+  }, []);
+
+  const handleUnlockPerk = useCallback((ffId: string, perkId: FirefighterPerkId) => {
+    soundEngine.play('victory');
+    setCampaign((prev) => unlockPerkForFirefighter(prev, ffId, perkId));
+  }, []);
+
+  const handleRecruitKia = useCallback((ffId: string) => {
+    soundEngine.play('select');
+    setCampaign((prev) => recruitReplacementForKia(prev, ffId));
+  }, []);
+
+  // Global Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const key = e.key.toLowerCase();
+
+      if (gameState.phase === 'title') {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          startMission();
+        }
+        return;
+      }
+
+      if (gameState.phase === 'station') {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          returnToTitle();
+        }
+        return;
+      }
+
+      if (key === 'm') {
+        e.preventDefault();
+        handleToggleMute();
+        return;
+      }
+
+      if (key === 'p' || e.key === 'Escape') {
+        if (gameState.phase === 'playing' || gameState.phase === 'paused') {
+          e.preventDefault();
+          handleTogglePause();
+        }
+        return;
+      }
+
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+
+      if (key === 'r') {
+        e.preventDefault();
+        startMission();
+        return;
+      }
+      if (key === 'l') {
+        e.preventDefault();
+        setShowLogDrawer((v) => !v);
+        return;
+      }
+      if (e.key === ' ') {
+        e.preventDefault();
+        handleEndTurn();
+        return;
+      }
+
+      if (['1', '2', '3', '4', '5'].includes(key)) {
+        const idx = Number(key) - 1;
+        const ff = gameState.firefighters[idx];
+        if (ff) handleSelectFirefighter(ff.id);
+        return;
+      }
+
+      const modeHotkeys: Record<string, ActionMode> = {
+        q: 'move',
+        w: 'hose',
+        e: 'extinguisher',
+        z: 'protect',
+        j: 'isolate',
+        d: 'door',
+        b: 'breach',
+        i: 'inspect',
+        t: 'thermal',
+        f: 'first_aid',
+        c: 'carry',
+        x: 'trade',
+        g: 'support',
+      };
+      if (modeHotkeys[key]) {
+        e.preventDefault();
+        handleSelectMode(modeHotkeys[key]);
+      } else if (key === 'u') {
+        e.preventDefault();
+        handleResupply();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    gameState.phase,
+    gameState.firefighters,
+    isTurnAnimating,
+    startMission,
+    returnToTitle,
+    handleToggleMute,
+    handleTogglePause,
+    handleEndTurn,
+    handleSelectFirefighter,
+    handleSelectMode,
+    handleResupply,
+  ]);
+
+  const handleInspectCurrentTile = useCallback(() => {
+    setGameState((prev) => {
+      if (prev.inspectedTile) return setInspectedTile(prev, null);
+      const ff = getSelectedFirefighter(prev);
+      return ff ? setInspectedTile(prev, ff.pos) : prev;
+    });
+  }, []);
+
+  const isTitle = gameState.phase === 'title';
+  const isStation = gameState.phase === 'station';
+  const showTacticalHud = !isTitle && !isStation;
+  const victimCount = gameState.pois.filter((p) => p.kind === 'victim').length;
+
+  return (
+    <div className="relative w-full h-full bg-[#0D1218] overflow-hidden select-none flex flex-col">
+      {showTacticalHud && (
+        <TacticalTopBar
+          state={gameState}
+          muted={muted}
+          isTurnAnimating={isTurnAnimating}
+          showLogDrawer={showLogDrawer}
+          onCallReinforcement={handleCallReinforcement}
+          onToggleMute={handleToggleMute}
+          onTogglePause={handleTogglePause}
+          onRestart={() => startMission()}
+          onToggleLogDrawer={() => setShowLogDrawer((v) => !v)}
+          onInspectCurrentTile={handleInspectCurrentTile}
+        />
+      )}
+
+      {/* Live 3D Tactical Viewport — automatically fills 100% of remaining viewport height */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        <TacticalViewport3D
+          state={gameState}
+          latestFx={latestFx}
+          turnAnimEvents={turnAnimEvents}
+          turnAnimNonce={turnAnimNonce}
+          turnAnimDurationMs={TURN_ANIMATION_MS}
+          isTitleShowcase={isTitle || isStation}
+          onTileClick={handleTileClick}
+          onTileRightClick={handleTileRightClick}
+        />
+
+        {showTacticalHud && (
+          <TacticalOverlays
+            state={gameState}
+            isTurnAnimating={isTurnAnimating}
+            showLogDrawer={showLogDrawer}
+            onToggleLogDrawer={() => setShowLogDrawer((v) => !v)}
+            onCloseInspector={() => setGameState((prev) => setInspectedTile(prev, null))}
+            onDismissFieldAlert={handleDismissFieldAlert}
+          />
+        )}
+      </div>
+
+      {/* Title Screen Overlay */}
+      {isTitle && (
+        <TitleScreen
+          mission={gameState.mission}
+          record={record}
+          victimCount={victimCount}
+          campaignDay={campaign.day}
+          onStart={() => startMission()}
+          onOpenStation={openStation}
+        />
+      )}
+
+      {/* Quartel / Estação 01 Campaign HQ Overlay */}
+      {isStation && (
+        <StationScreen
+          campaign={campaign}
+          activeMissionId={activeMissionId}
+          onDispatchMission={(id) => startMission(id)}
+          onToggleHardcore={handleToggleHardcore}
+          onTreat={handleTreat}
+          onTrain={handleTrain}
+          onUnlockPerk={handleUnlockPerk}
+          onRecruitKia={handleRecruitKia}
+          onReturnTitle={returnToTitle}
+        />
+      )}
+
+      {/* Bottom Unified Command Dock */}
+      {showTacticalHud && (
+        <TacticalBottomDock
+          state={gameState}
+          isTurnAnimating={isTurnAnimating}
+          feedbackText={feedbackText}
+          onSelectFirefighter={handleSelectFirefighter}
+          onSelectMode={handleSelectMode}
+          onResupply={handleResupply}
+          onToggleScba={handleToggleScba}
+          onToggleSquad={handleToggleSquad}
+          onEndTurn={handleEndTurn}
+        />
+      )}
+
+      {/* Pause Modal */}
+      {gameState.phase === 'paused' && (
+        <PauseModal
+          onResume={handleTogglePause}
+          onRestart={() => startMission()}
+          onReturnStation={openStation}
+          onReturnTitle={returnToTitle}
+        />
+      )}
+
+      {/* Victory / Defeat Outcome Modal */}
+      {(gameState.phase === 'victory' || gameState.phase === 'defeat') && gameState.outcome && (
+        <OutcomeModal
+          outcome={gameState.outcome}
+          onPlayAgain={() => startMission()}
+          onReturnStation={openStation}
+          onReturnTitle={returnToTitle}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;
