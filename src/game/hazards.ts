@@ -1,9 +1,15 @@
+import {
+  computeFirefighterMaxAp,
+  computeFirefighterOperationalCondition,
+  simulateVictimsTurn,
+} from './humanFactors';
 import { CARDINAL_DIRS, getEdge, inBounds, isEdgeVenting, isSafeZoneTile } from './map';
 import { Firefighter, PointOfInterest, TacticalGameState, TurnEvent } from './types';
 
 /**
  * Applies environmental hazards (smoke inhalation, EPR air consumption, gas toxicity,
- * electrical shock, heat exposure, injury/incapacitation, and victim condition deterioration) at turn end.
+ * electrical shock, heat exposure, operational overload, injury/incapacitation, and
+ * victim clinical/behavioral evolution) at turn end.
  */
 export function simulateHazardsTurn(state: TacticalGameState): {
   state: TacticalGameState;
@@ -48,21 +54,36 @@ export function simulateHazardsTurn(state: TacticalGameState): {
     const inGasZone = (tile.gas ?? 0) > 0 || Boolean(tile.hazardFuel);
     if (toxicLevel > 0) {
       if (scbaActive) {
+        const prevAir = ff.air;
         const rawBurn = toxicLevel === 1 ? 8 : toxicLevel === 2 ? 16 : 24;
         let airMult = 1;
         if (hasIronLungs) airMult *= 0.65;
         if (hasHazShield && inGasZone) airMult *= 0.7;
         const airBurn = Math.max(4, Math.round(rawBurn * airMult));
         ff.air = Math.max(0, ff.air - airBurn);
+        // Minimal ambient irritation when operating in extreme smoke even with EPR
+        if (toxicLevel >= 3) {
+          ff.smokeExposure = Math.min(100, (ff.smokeExposure ?? 0) + 6);
+        }
         if (ff.air === 0) {
           seq += 1;
           events.push({
             id: `h${state.turn}_${seq}`,
             kind: 'firefighter_hazard',
             pos: { ...ff.pos },
-            label: `${ff.callsign}: Ar esgotado!`,
-            detail: `${ff.name} zerou a reserva de ar do EPR e sofre exposição à fumaça.`,
+            label: `${ff.callsign}: EPR esgotado!`,
+            detail: `${ff.name} zerou a reserva de ar do EPR — recuar imediatamente para reabastecer.`,
             severity: 'critical',
+          });
+        } else if (prevAir > 30 && ff.air <= 30) {
+          seq += 1;
+          events.push({
+            id: `h${state.turn}_${seq}`,
+            kind: 'scba_low',
+            pos: { ...ff.pos },
+            label: `${ff.callsign}: EPR baixo`,
+            detail: `${ff.name} entrou em reserva baixa de ar no EPR — planeje recuo até a ABT.`,
+            severity: 'warning',
           });
         }
       } else {
@@ -71,12 +92,13 @@ export function simulateHazardsTurn(state: TacticalGameState): {
         const smokeDmg = Math.max(2, Math.round(rawDmg * dmgMult));
         ff.health = Math.max(0, ff.health - smokeDmg);
         ff.exhaustion = Math.min(100, ff.exhaustion + smokeDmg);
+        ff.smokeExposure = Math.min(100, (ff.smokeExposure ?? 0) + toxicLevel * 18);
         seq += 1;
         events.push({
           id: `h${state.turn}_${seq}`,
           kind: 'firefighter_hazard',
           pos: { ...ff.pos },
-          label: `${ff.callsign} -${smokeDmg} HP`,
+          label: `${ff.callsign}: Exposto`,
           detail:
             (tile.gas ?? 0) > tile.smoke
               ? `${ff.name} inalou gás vazado sem EPR ativo.`
@@ -84,6 +106,10 @@ export function simulateHazardsTurn(state: TacticalGameState): {
           severity: 'warning',
         });
       }
+    } else if (inSafe) {
+      ff.smokeExposure = Math.max(0, (ff.smokeExposure ?? 0) - 25);
+    } else {
+      ff.smokeExposure = Math.max(0, (ff.smokeExposure ?? 0) - 8);
     }
 
     // 1B. Live Electrified Floor Hazard
@@ -96,7 +122,7 @@ export function simulateHazardsTurn(state: TacticalGameState): {
         kind: 'electrical_shock',
         pos: { ...ff.pos },
         label: `${ff.callsign}: Choque!`,
-        detail: `${ff.name} sofreu descarga elétrica em piso energizado (-${shockDmg} HP). Desligue o quadro elétrico!`,
+        detail: `${ff.name} sofreu descarga elétrica em piso energizado. Desligue o quadro elétrico!`,
         severity: 'critical',
       });
     }
@@ -113,7 +139,7 @@ export function simulateHazardsTurn(state: TacticalGameState): {
         kind: 'firefighter_hazard',
         pos: { ...ff.pos },
         label: `${ff.callsign}: Queimadura!`,
-        detail: `${ff.name} permaneceu sobre chamas e sofreu ${burnDmg} de dano térmico.`,
+        detail: `${ff.name} permaneceu sobre chamas e sofreu sobrecarga térmica direta.`,
         severity: 'critical',
       });
     } else if (adjacentMaxFire >= 2) {
@@ -137,22 +163,25 @@ export function simulateHazardsTurn(state: TacticalGameState): {
       ff.heat = Math.max(0, ff.heat - 8);
     }
 
-    // Exhaustion from carrying heavy load (aph_rapid_evac eliminates carry fatigue)
+    // Prolonged carrying overload (aph_rapid_evac mitigates carry fatigue)
     if (ff.carryingId) {
-      const fatigue = ff.perks?.includes('aph_rapid_evac')
+      ff.carryTurns = (ff.carryTurns ?? 0) + 1;
+      const baseFatigue = ff.perks?.includes('aph_rapid_evac')
         ? 0
         : ff.archetype === 'Novato Vigoroso'
-          ? 5
-          : 10;
-      ff.exhaustion = Math.min(100, ff.exhaustion + fatigue);
+          ? 6
+          : 12;
+      const prolongedExtra = ff.carryTurns >= 2 && !ff.perks?.includes('aph_rapid_evac') ? 6 : 0;
+      ff.exhaustion = Math.min(100, ff.exhaustion + baseFatigue + prolongedExtra);
+    } else {
+      ff.carryTurns = 0;
     }
 
-    const baseHealthyAp = ff.perks?.includes('tactical_ap') ? 5 : 4;
-
-    // 3. Update Firefighter Status & Reset AP for next turn
+    // 3. Update Firefighter Status, 5-State Operational Condition & Reset AP for next turn
     if (ff.health <= 0) {
       const wasOperational = ff.status !== 'incapacitated';
       ff.status = 'incapacitated';
+      ff.operationalCondition = 'incapacitado';
       ff.ap = 0;
       ff.maxAp = 0;
       if (ff.carryingId && ff.carryingKind === 'victim') {
@@ -163,6 +192,11 @@ export function simulateHazardsTurn(state: TacticalGameState): {
         }
         ff.carryingId = null;
         ff.carryingKind = null;
+      }
+      if (ff.escortingVictimId) {
+        const escorted = pois.find((p) => p.id === ff.escortingVictimId);
+        if (escorted) escorted.escortedBy = null;
+        ff.escortingVictimId = null;
       }
       if (wasOperational) {
         seq += 1;
@@ -177,95 +211,30 @@ export function simulateHazardsTurn(state: TacticalGameState): {
       }
     } else if (ff.health <= 45 || ff.exhaustion >= 80) {
       ff.status = 'injured';
-      ff.maxAp = Math.max(3, baseHealthyAp - 1);
+      ff.operationalCondition = computeFirefighterOperationalCondition(ff);
+      ff.maxAp = computeFirefighterMaxAp(ff);
       ff.ap = ff.maxAp;
     } else {
       ff.status = 'operational';
-      ff.maxAp = baseHealthyAp;
-      ff.ap = baseHealthyAp;
+      ff.operationalCondition = computeFirefighterOperationalCondition(ff);
+      ff.maxAp = computeFirefighterMaxAp(ff);
+      ff.ap = ff.maxAp;
     }
 
     ff.usedSupportThisTurn = false;
     ff.usedHazBonusThisTurn = false;
   }
 
-  const teamHasIntensiveStabilize = firefighters.some(
-    (f) => f.status !== 'incapacitated' && f.perks?.includes('aph_field_stabilize'),
-  );
-
-  // 4. Victim environmental deterioration
-  for (const poi of pois) {
-    if (poi.kind !== 'victim' || poi.rescued || poi.lost) continue;
-
-    if (poi.carriedBy) {
-      const carrier = firefighters.find((f) => f.id === poi.carriedBy);
-      if (carrier) {
-        poi.pos = { ...carrier.pos };
-      }
-    }
-
-    const tile = state.tiles[poi.pos.y][poi.pos.x];
-    let dmg = 0;
-    if (tile.fire >= 2) {
-      dmg += tile.fire === 3 ? 45 : 28;
-    } else if (tile.fire === 1) {
-      dmg += 16;
-    }
-
-    if (tile.smoke >= 2) {
-      dmg += tile.smoke === 3 ? 14 : 8;
-    } else if (tile.smoke === 1 && !poi.stabilized) {
-      dmg += 3;
-    }
-
-    if ((tile.gas ?? 0) >= 2) {
-      dmg += 10;
-    }
-
-    if (poi.stabilized) {
-      dmg = Math.floor(dmg * (teamHasIntensiveStabilize ? 0.3 : 0.45));
-    }
-
-    if (dmg > 0) {
-      poi.health = Math.max(0, poi.health - dmg);
-      if (poi.health <= 0) {
-        poi.lost = true;
-        if (poi.carriedBy) {
-          const carrier = firefighters.find((f) => f.id === poi.carriedBy);
-          if (carrier) {
-            carrier.carryingId = null;
-            carrier.carryingKind = null;
-          }
-          poi.carriedBy = null;
-        }
-        seq += 1;
-        events.push({
-          id: `v${state.turn}_${seq}`,
-          kind: 'victim_lost',
-          pos: { ...poi.pos },
-          label: 'Vítima perdida!',
-          detail: `${poi.name} não resistiu às condições críticas do incêndio.`,
-          severity: 'critical',
-        });
-      } else if (poi.revealed || poi.thermalIdentified) {
-        seq += 1;
-        events.push({
-          id: `v${state.turn}_${seq}`,
-          kind: 'victim_hazard',
-          pos: { ...poi.pos },
-          label: `${poi.name}: Risco`,
-          detail: `${poi.name} sofreu desgaste por fumaça/calor (${poi.health}% vitalidade).`,
-          severity: poi.health <= 35 ? 'critical' : 'warning',
-        });
-      }
-    }
-  }
+  // 4. Victim exposure, clinical progression & autonomous behavior
+  const victimStep = simulateVictimsTurn(state, firefighters, pois, seq);
+  events.push(...victimStep.events);
 
   return {
     state: {
       ...state,
+      rngState: victimStep.rngState,
       firefighters,
-      pois,
+      pois: victimStep.pois,
     },
     events,
   };

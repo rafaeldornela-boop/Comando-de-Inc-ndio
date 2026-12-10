@@ -7,6 +7,9 @@ export interface ProceduralTextureSet {
   asphalt: THREE.CanvasTexture;
   safeZone: THREE.CanvasTexture;
   wallPlaster: THREE.CanvasTexture;
+  grassDry: THREE.CanvasTexture;
+  dirtRoad: THREE.CanvasTexture;
+  forecourtTile: THREE.CanvasTexture;
   bumpNoise: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   smokePuff: THREE.CanvasTexture;
@@ -168,6 +171,84 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   smCtx.fillRect(0, 0, 128, 128);
   const smokePuff = finalizeTexture(smC, true, 1, false);
 
+  // 10. Dry rural savanna / pasture grass (organic golden-olive meadow without regular tiling rows)
+  const [gdC, gdCtx] = makeCanvas(256, 256);
+  gdCtx.fillStyle = '#5a582f';
+  gdCtx.fillRect(0, 0, 256, 256);
+  const hash = (n: number) => {
+    const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  for (let i = 0; i < 65; i++) {
+    const cx = hash(i * 3 + 1) * 256;
+    const cy = hash(i * 3 + 2) * 256;
+    const rad = 18 + hash(i * 3 + 3) * 34;
+    gdCtx.fillStyle =
+      i % 3 === 0
+        ? 'rgba(138, 126, 58, 0.16)'
+        : i % 3 === 1
+          ? 'rgba(72, 92, 42, 0.16)'
+          : 'rgba(105, 80, 44, 0.14)';
+    for (const ox of [-256, 0, 256]) {
+      for (const oy of [-256, 0, 256]) {
+        gdCtx.beginPath();
+        gdCtx.arc(cx + ox, cy + oy, rad, 0, Math.PI * 2);
+        gdCtx.fill();
+      }
+    }
+  }
+  for (let i = 0; i < 900; i++) {
+    const px = hash(i * 5 + 11) * 256;
+    const py = hash(i * 5 + 17) * 256;
+    const kind = i % 4;
+    gdCtx.fillStyle =
+      kind === 0
+        ? 'rgba(176, 160, 82, 0.24)'
+        : kind === 1
+          ? 'rgba(76, 98, 44, 0.26)'
+          : kind === 2
+            ? 'rgba(116, 84, 46, 0.22)'
+            : 'rgba(198, 178, 96, 0.18)';
+    gdCtx.fillRect(px, py, 2 + (i % 2), 4 + (i % 3));
+  }
+  const grassDry = finalizeTexture(gdC, true, aniso);
+
+  // 11. Reddish-brown rural dirt road with subtle wheel ruts & pebbles
+  const [drC, drCtx] = makeCanvas(256, 256);
+  drCtx.fillStyle = '#6f4b34';
+  drCtx.fillRect(0, 0, 256, 256);
+  drCtx.fillStyle = 'rgba(54, 34, 22, 0.26)';
+  drCtx.fillRect(46, 0, 38, 256);
+  drCtx.fillRect(172, 0, 38, 256);
+  for (let i = 0; i < 950; i++) {
+    const px = (i * 67) % 256;
+    const py = (i * 113) % 256;
+    drCtx.fillStyle = i % 3 === 0 ? 'rgba(180, 128, 86, 0.2)' : 'rgba(38, 22, 14, 0.18)';
+    drCtx.fillRect(px, py, 3, 2);
+  }
+  const dirtRoad = finalizeTexture(drC, true, aniso);
+
+  // 12. Gas station forecourt brushed concrete slab with safety grid joints & oil sheen
+  const [fcC, fcCtx] = makeCanvas(256, 256);
+  fcCtx.fillStyle = '#4b5563';
+  fcCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 700; i++) {
+    const px = (i * 61) % 256;
+    const py = (i * 131) % 256;
+    fcCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.08)';
+    fcCtx.fillRect(px, py, 3, 3);
+  }
+  fcCtx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+  fcCtx.lineWidth = 3;
+  fcCtx.strokeRect(2, 2, 252, 252);
+  fcCtx.beginPath();
+  fcCtx.moveTo(128, 0);
+  fcCtx.lineTo(128, 256);
+  fcCtx.moveTo(0, 128);
+  fcCtx.lineTo(256, 128);
+  fcCtx.stroke();
+  const forecourtTile = finalizeTexture(fcC, true, aniso);
+
   return {
     woodFloor,
     tileFloor,
@@ -175,6 +256,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     asphalt,
     safeZone,
     wallPlaster,
+    grassDry,
+    dirtRoad,
+    forecourtTile,
     bumpNoise,
     contactShadow,
     smokePuff,
@@ -185,6 +269,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       asphalt.dispose();
       safeZone.dispose();
       wallPlaster.dispose();
+      grassDry.dispose();
+      dirtRoad.dispose();
+      forecourtTile.dispose();
       bumpNoise.dispose();
       contactShadow.dispose();
       smokePuff.dispose();

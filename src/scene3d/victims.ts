@@ -401,20 +401,25 @@ export function createArticulatedVictimModel(
 
 /**
  * Updates visual indicators on an articulated victim to reflect real gameplay condition:
- * Conscious / Unconscious / Injured / Stabilized.
+ * Trapped under rubble (cleared on extrication), active injury/bleeding, and APH stabilization.
  */
 export function updateVictimConditionVisuals(
   visual: ArticulatedVictimVisual,
   poi: PointOfInterest,
 ): void {
-  const isInjured = !poi.stabilized && poi.health <= 75;
-  visual.injuryMarker.visible = isInjured;
-  visual.stabilizedBlanket.visible = poi.stabilized;
+  const isCriticalOrBleeding =
+    Boolean(poi.bleeding && !poi.hemorrhageControlled) ||
+    (!poi.stabilized && (poi.clinicalCondition === 'grave' || poi.clinicalCondition === 'critico' || poi.health <= 58));
+  visual.injuryMarker.visible = isCriticalOrBleeding;
+  visual.stabilizedBlanket.visible = Boolean(poi.stabilized || poi.transportPrepared);
+  // Hide debris beams immediately once technical rescue frees a trapped victim
+  visual.rubbleOverlay.visible = Boolean(poi.trappedInRubble || poi.behaviorState === 'trapped');
 }
 
 /**
- * Subtle continuous animation: conscious victims breathe & wave slightly for help;
- * stabilized victims stay calmer; unconscious victims remain still.
+ * Continuous 3D animation reflecting real victim behavior state:
+ * panicked agitation, disoriented looking, escorted walking bob, calm cooperative waiting,
+ * injured guarded stillness, trapped reaching, or unconscious stillness.
  */
 export function animateArticulatedVictim(
   visual: ArticulatedVictimVisual,
@@ -422,13 +427,42 @@ export function animateArticulatedVictim(
   t: number,
   seedOffset: number,
 ): void {
-  const conscious = visual.baseConscious && poi.health > 40;
-  if (conscious) {
-    // Gentle waving / distress hand motion + subtle head movement
-    visual.rightArmPivot.rotation.x = visual.baseRightArmRotX - 0.18 + Math.sin(t * 3.8 + seedOffset) * 0.22;
-    visual.headGroup.rotation.y = Math.sin(t * 1.9 + seedOffset) * 0.14;
+  const behavior = poi.behaviorState;
+  const conscious =
+    behavior !== 'incapacitated' &&
+    (behavior !== undefined ? true : visual.baseConscious && poi.health > 40);
+
+  if (poi.escortedBy || behavior === 'seeking_exit') {
+    // Walking cadence while being escorted or heading toward exit
+    visual.bodyRoot.position.y = Math.abs(Math.sin(t * 9.5 + seedOffset)) * 0.045;
+    visual.rightArmPivot.rotation.x = visual.baseRightArmRotX + Math.sin(t * 9.5 + seedOffset) * 0.25;
+    visual.leftArmPivot.rotation.x = -Math.sin(t * 9.5 + seedOffset) * 0.2;
+    visual.headGroup.rotation.y = Math.sin(t * 2.4 + seedOffset) * 0.08;
+  } else if (behavior === 'panicked') {
+    // Agitated rapid hand waving & darting head glances
+    visual.bodyRoot.position.y = Math.abs(Math.sin(t * 7.2 + seedOffset)) * 0.02;
+    visual.rightArmPivot.rotation.x = visual.baseRightArmRotX - 0.35 + Math.sin(t * 8.5 + seedOffset) * 0.34;
+    visual.leftArmPivot.rotation.x = -0.25 + Math.cos(t * 7.8 + seedOffset) * 0.24;
+    visual.headGroup.rotation.y = Math.sin(t * 5.2 + seedOffset) * 0.34;
+  } else if (behavior === 'disoriented') {
+    // Confused slow looking around & hesitant sway
+    visual.bodyRoot.position.y = 0;
+    visual.rightArmPivot.rotation.x = visual.baseRightArmRotX - 0.1 + Math.sin(t * 2.1 + seedOffset) * 0.14;
+    visual.headGroup.rotation.y = Math.sin(t * 1.4 + seedOffset) * 0.42;
+  } else if (behavior === 'trapped') {
+    // Reaching out urgently from beneath debris
+    visual.bodyRoot.position.y = 0;
+    visual.rightArmPivot.rotation.x = visual.baseRightArmRotX - 0.25 + Math.sin(t * 4.5 + seedOffset) * 0.22;
+    visual.headGroup.rotation.y = Math.sin(t * 2.2 + seedOffset) * 0.16;
+  } else if (conscious) {
+    // Calm cooperative or injured_limited gentle breathing/signaling
+    visual.bodyRoot.position.y = 0;
+    const amp = behavior === 'injured_limited' ? 0.1 : 0.2;
+    visual.rightArmPivot.rotation.x = visual.baseRightArmRotX - 0.14 + Math.sin(t * 3.2 + seedOffset) * amp;
+    visual.headGroup.rotation.y = Math.sin(t * 1.6 + seedOffset) * 0.12;
   } else {
-    // Still unconscious breathing micro-motion
+    // Unconscious / incapacitated stillness
+    visual.bodyRoot.position.y = 0;
     visual.rightArmPivot.rotation.x = visual.baseRightArmRotX;
     visual.headGroup.rotation.y = 0;
   }

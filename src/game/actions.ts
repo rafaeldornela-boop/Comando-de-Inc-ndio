@@ -13,6 +13,17 @@ import {
   posKey,
 } from './map';
 import { createEmptyActionMetrics } from './classes';
+import {
+  computeFirefighterMaxAp,
+  computeFirefighterOperationalCondition,
+  deriveTriagePriority,
+  deriveVictimClinicalCondition,
+  FF_CONDITION_LABEL,
+  getVictimMobilityMode,
+  TRIAGE_PRIORITY_SHORT,
+  VICTIM_BEHAVIOR_LABEL,
+  VICTIM_CLINICAL_LABEL,
+} from './humanFactors';
 import { createReinforcementFirefighter } from './missions';
 import {
   ActionMode,
@@ -21,9 +32,28 @@ import {
   Firefighter,
   FirefighterActionMetrics,
   GridPos,
+  HoseLineState,
   TacticalGameState,
+  WaterSourceKind,
 } from './types';
 import { recomputeVisibility } from './visibility';
+import {
+  canHydrantSupplyTruck,
+  cloneWaterSystem,
+  computeHosePath,
+  consumeWaterFromLine,
+  getFirefighterHoseLine,
+  getHoseLineLength,
+  getHydrantAt,
+  getHydrantById,
+  getSourceLabel,
+  isTruckAnchorTile,
+  revalidateHoseLinesAfterEdgeChange,
+  syncHoseLineAfterMove,
+  TRUCK_SOURCE_ID,
+  validateHoseWaterDelivery,
+  WATER_CONFIG,
+} from './water';
 
 function ensureMetrics(ff: Firefighter): FirefighterActionMetrics {
   if (!ff.actionMetrics) {
@@ -49,6 +79,7 @@ function cloneStateForAction(state: TacticalGameState): TacticalGameState {
     pois: state.pois.map((p) => ({ ...p, pos: { ...p.pos } })),
     surprisesDiscovered: state.surprisesDiscovered ? [...state.surprisesDiscovered] : [],
     actionLog: [...state.actionLog],
+    waterSystem: cloneWaterSystem(state.waterSystem),
   };
 }
 
@@ -87,8 +118,19 @@ function fail(state: TacticalGameState, message: string): ActionResult {
  * can highlight legal tactical targets unambiguously.
  */
 export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter, mode: ActionMode): GridPos[] {
-  if (ff.status === 'incapacitated' || ff.ap <= 0) return [];
   const targets: GridPos[] = [];
+
+  if (mode === 'truck_pos') {
+    for (let y = 2; y <= Math.min(6, state.height - 2); y++) {
+      const p = { x: 0, y };
+      if (!getFirefighterAt(state, p)) {
+        targets.push(p);
+      }
+    }
+    return targets;
+  }
+
+  if (ff.status === 'incapacitated' || ff.ap <= 0) return [];
 
   if (mode === 'move') {
     const reachable = computeReachableTiles(state, ff);
@@ -98,8 +140,55 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
     return targets;
   }
 
+  if (mode === 'hose_line') {
+    if (ff.ap < 1) return [];
+    const carriesHose = hasEquipment(ff, 'hose');
+    if (carriesHose) {
+      const pathFromTruck = computeHosePath(
+        state,
+        state.waterSystem.truckPos,
+        ff.pos,
+        WATER_CONFIG.hoseMaxLengthCells,
+      );
+      if (pathFromTruck) {
+        const tp = state.waterSystem.truckPos;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ty = tp.y + dy;
+          if (inBounds(state, tp.x, ty)) {
+            targets.push({ x: tp.x, y: ty });
+          }
+        }
+      }
+    }
+    for (const h of state.waterSystem.hydrants) {
+      if (!h.operational) continue;
+      const adjacent = manhattan(ff.pos, h.pos) <= 1;
+      const canConnect = !h.connected && adjacent;
+      const canAttachHose =
+        h.connected &&
+        carriesHose &&
+        computeHosePath(state, h.pos, ff.pos, WATER_CONFIG.hoseMaxLengthCells) !== null;
+      const canRefill =
+        h.connected &&
+        adjacent &&
+        canHydrantSupplyTruck(state, h) &&
+        (!h.supplyingTruck || state.waterSystem.truckWaterLiters < state.waterSystem.truckMaxWaterLiters);
+      if (canConnect || canAttachHose || canRefill) {
+        targets.push({ ...h.pos });
+      }
+    }
+    return targets;
+  }
+
   if (mode === 'hose') {
     if (!hasEquipment(ff, 'hose') || ff.ap < 1) return [];
+    const delivery = validateHoseWaterDelivery(
+      state,
+      ff.id,
+      WATER_CONFIG.hoseAttackWaterLiters,
+      WATER_CONFIG.hoseAttackFlowDemandLpm,
+    );
+    if (!delivery.ok) return [];
     const maxR = getHoseRange(ff);
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
@@ -137,7 +226,16 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
     const hasHose = hasEquipment(ff, 'hose');
     const hasExt = hasEquipment(ff, 'extinguisher');
     if ((!hasHose && !hasExt) || ff.ap < 1) return [];
-    const maxR = hasHose ? getHoseRange(ff) : 1;
+    const hoseReady =
+      hasHose &&
+      validateHoseWaterDelivery(
+        state,
+        ff.id,
+        WATER_CONFIG.hoseProtectWaterLiters,
+        WATER_CONFIG.hoseProtectFlowDemandLpm,
+      ).ok;
+    if (!hoseReady && !hasExt) return [];
+    const maxR = hoseReady ? getHoseRange(ff) : 1;
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
         const p = { x, y };
@@ -205,12 +303,31 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
         (edge?.kind === 'window' && edge.windowState === 'closed') ||
         (edge?.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2 && canBreachWalls);
       const canClearRubble = tile.rubble && (!edge || edge.kind === 'open' || edge.doorState === 'open' || edge.doorState === 'breached');
-      if (canBreachEdge || canClearRubble) {
+      const hasTrappedVictim = state.pois.some(
+        (poi) =>
+          poi.kind === 'victim' &&
+          poi.revealed &&
+          !poi.rescued &&
+          !poi.lost &&
+          (poi.trappedInRubble || poi.behaviorState === 'trapped') &&
+          posEqual(poi.pos, p) &&
+          (!edge || edge.kind === 'open' || edge.doorState === 'open' || edge.doorState === 'breached'),
+      );
+      if (canBreachEdge || canClearRubble || hasTrappedVictim) {
         targets.push(p);
       }
     }
-    // Also allow clearing rubble on own tile if any
-    if (state.tiles[ff.pos.y][ff.pos.x].rubble) {
+    // Also allow clearing rubble or extricating trapped victim on own tile if any
+    const trappedHere = state.pois.some(
+      (poi) =>
+        poi.kind === 'victim' &&
+        poi.revealed &&
+        !poi.rescued &&
+        !poi.lost &&
+        (poi.trappedInRubble || poi.behaviorState === 'trapped') &&
+        posEqual(poi.pos, ff.pos),
+    );
+    if (state.tiles[ff.pos.y][ff.pos.x].rubble || trappedHere) {
       targets.push({ ...ff.pos });
     }
     return targets;
@@ -266,13 +383,20 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
 
   if (mode === 'carry') {
     if (ff.ap < 1) return [];
-    if (ff.carryingId) {
-      // Can drop on own tile or adjacent safe/passable tile
+    if (ff.carryingId || ff.escortingVictimId) {
+      // Can drop / conclude escort on own tile
       targets.push({ ...ff.pos });
       return targets;
     }
     for (const poi of state.pois) {
-      if (poi.kind === 'victim' && poi.revealed && !poi.rescued && !poi.lost && !poi.carriedBy) {
+      if (
+        poi.kind === 'victim' &&
+        poi.revealed &&
+        !poi.rescued &&
+        !poi.lost &&
+        !poi.carriedBy &&
+        !poi.escortedBy
+      ) {
         if (manhattan(ff.pos, poi.pos) <= 1 && hasClearLine(state, ff.pos, poi.pos, 1, 'water')) {
           targets.push({ ...poi.pos });
         }
@@ -322,23 +446,27 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
 
   const next = cloneStateForAction(state);
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+  const prevPos = { ...nextFf.pos };
   nextFf.pos = { ...dest };
   nextFf.ap = Math.max(0, nextFf.ap - node.cost);
 
-  // Move carried victim or firefighter along with carrier
+  // Move carried victim/firefighter OR escorted walking victim along with rescuer
   let rescueMsg = '';
   if (nextFf.carryingId && nextFf.carryingKind === 'victim') {
     const victim = next.pois.find((p) => p.id === nextFf.carryingId);
     if (victim) {
       victim.pos = { ...dest };
-      // Automatic rescue when stepping into Safe Zone!
+      victim.abandonedInHazard = false;
+      // Automatic rescue when stepping into Safe Zone / Ponto de Triagem!
       if (isSafeZoneTile(next, dest)) {
         victim.rescued = true;
         victim.carriedBy = null;
+        victim.referredForCare = true;
         nextFf.carryingId = null;
         nextFf.carryingKind = null;
+        nextFf.carryTurns = 0;
         ensureMetrics(nextFf).victimsRescued += 1;
-        rescueMsg = ` ${victim.name} entregue em segurança na Zona Segura!`;
+        rescueMsg = ` ${victim.name} entregue no Ponto de Triagem (Zona Segura) e encaminhada para atendimento médico!`;
       }
     }
   } else if (nextFf.carryingId && nextFf.carryingKind === 'firefighter') {
@@ -348,11 +476,42 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
       if (isSafeZoneTile(next, dest)) {
         downed.health = Math.max(downed.health, 40);
         downed.status = 'injured';
+        downed.operationalCondition = computeFirefighterOperationalCondition(downed);
         downed.maxAp = 3;
         nextFf.carryingId = null;
         nextFf.carryingKind = null;
+        nextFf.carryTurns = 0;
         ensureMetrics(nextFf).victimsRescued += 1;
         rescueMsg = ` ${downed.name} retirado para a Zona Segura e estabilizado!`;
+      }
+    }
+  } else if (nextFf.escortingVictimId) {
+    const escorted = next.pois.find((p) => p.id === nextFf.escortingVictimId);
+    if (escorted && !escorted.rescued && !escorted.lost) {
+      escorted.abandonedInHazard = false;
+      if (isSafeZoneTile(next, dest)) {
+        escorted.pos = { ...dest };
+        escorted.rescued = true;
+        escorted.escortedBy = null;
+        const cond = deriveVictimClinicalCondition(escorted);
+        escorted.referredForCare =
+          cond !== 'estavel' ||
+          Boolean(escorted.wounded) ||
+          Boolean(escorted.bleeding) ||
+          (escorted.smokeExposure ?? 0) >= 20;
+        nextFf.escortingVictimId = null;
+        ensureMetrics(nextFf).victimsRescued += 1;
+        rescueMsg = escorted.referredForCare
+          ? ` ${escorted.name} conduzida à Zona Segura e encaminhada para triagem médica!`
+          : ` ${escorted.name} conduzida em segurança ao Ponto de Encontro!`;
+      } else {
+        // Escorted civilian follows closely one step behind (or shares tile if previous tile has active fire)
+        const followPos =
+          node.path.length >= 2
+            ? node.path[node.path.length - 2]
+            : prevPos;
+        const followTile = next.tiles[followPos.y][followPos.x];
+        escorted.pos = followTile.fire >= 2 ? { ...dest } : { ...followPos };
       }
     }
   }
@@ -365,22 +524,29 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
       poiHere.revealed = true;
       if (poiHere.kind === 'victim') {
         ensureMetrics(nextFf).victimsLocated += 1;
+        const behaviorLabel = poiHere.behaviorState
+          ? VICTIM_BEHAVIOR_LABEL[poiHere.behaviorState]
+          : 'Observada';
+        const condLabel = VICTIM_CLINICAL_LABEL[deriveVictimClinicalCondition(poiHere)];
+        rescueMsg += ` Vítima localizada: ${poiHere.name} (${behaviorLabel} · condição aparente: ${condLabel}).`;
+      } else {
+        rescueMsg += ` Alarme falso verificado (${poiHere.name}).`;
       }
-      rescueMsg += poiHere.kind === 'victim'
-        ? ` Vítima localizada: ${poiHere.name}!`
-        : ` Alarme falso verificado (${poiHere.name}).`;
     }
   }
 
+  // Sync active hose line path with firefighter's new position
+  const hoseSync = syncHoseLineAfterMove(next, ffId, dest);
+
   const room = next.mission.rooms.find((r) => r.id === destTile.roomId);
-  const msg = `${nextFf.callsign} deslocou-se para ${room?.name ?? 'área'} (-${node.cost} PA).${rescueMsg}`;
+  const msg = `${nextFf.callsign} deslocou-se para ${room?.name ?? 'área'} (-${node.cost} PA).${rescueMsg}${hoseSync.note}`;
   appendLog(next, msg);
   const withVis = recomputeVisibility(next);
   return {
     state: withVis,
     ok: true,
     message: msg,
-    sound: rescueMsg.includes('segurança') ? 'rescue' : 'step',
+    sound: hoseSync.interrupted ? 'alarm' : rescueMsg.includes('segurança') ? 'rescue' : 'step',
     fxPos: dest,
   };
 }
@@ -407,6 +573,20 @@ export function performFightFire(
     );
   }
 
+  let activeHoseLineId: string | null = null;
+  if (tool === 'hose') {
+    const waterCheck = validateHoseWaterDelivery(
+      state,
+      ffId,
+      WATER_CONFIG.hoseAttackWaterLiters,
+      WATER_CONFIG.hoseAttackFlowDemandLpm,
+    );
+    if (!waterCheck.ok) {
+      return fail(state, waterCheck.reason);
+    }
+    activeHoseLineId = waterCheck.line.id;
+  }
+
   if (!inBounds(state, target.x, target.y)) return fail(state, 'Alvo inválido.');
   if (!hasClearLine(state, ff.pos, target, maxRange, 'water')) {
     return fail(state, 'Sem linha de combate livre até esse foco (abra a porta ou aproxime-se).');
@@ -426,6 +606,22 @@ export function performFightFire(
   nextFf.ap -= 1;
   if (nextItem.charges !== undefined) {
     nextItem.charges = Math.max(0, nextItem.charges - 1);
+  }
+
+  let waterNote = '';
+  let truckDepleted = false;
+  if (tool === 'hose' && activeHoseLineId) {
+    const used = consumeWaterFromLine(
+      next,
+      activeHoseLineId,
+      WATER_CONFIG.hoseAttackWaterLiters,
+      WATER_CONFIG.hoseAttackFlowDemandLpm,
+    );
+    truckDepleted = used.truckDepleted;
+    waterNote = ` [-${WATER_CONFIG.hoseAttackWaterLiters} L · ${used.sourceLabel}]`;
+    if (truckDepleted) {
+      waterNote += ' ALERTA: Reservatório da ABT esgotado (0 L)! Conecte a um hidrante ou reabasteça.';
+    }
   }
 
   // Firefighter specialty & veteran perk give stronger suppression power
@@ -488,12 +684,13 @@ export function performFightFire(
     msg = `${nextFf.callsign} eliminou foco de reignição (rescaldo completo).${shockNote}`;
   }
 
-  appendLog(next, msg);
+  const finalMsg = `${msg}${waterNote}`;
+  appendLog(next, finalMsg);
   return {
     state: recomputeVisibility(next),
     ok: true,
-    message: msg,
-    sound: shockNote ? 'alarm' : tool === 'hose' ? 'hose' : 'extinguisher',
+    message: finalMsg,
+    sound: shockNote || truckDepleted ? 'alarm' : tool === 'hose' ? 'hose' : 'extinguisher',
     fxPos: target,
   };
 }
@@ -509,7 +706,27 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
   if (!hasHose && !hasExt) {
     return fail(state, `${ff.callsign} precisa de Mangueira ou Extintor para estabelecer linha de contenção.`);
   }
-  const maxRange = hasHose ? getHoseRange(ff) : 1;
+
+  const hoseWaterCheck = hasHose
+    ? validateHoseWaterDelivery(
+        state,
+        ffId,
+        WATER_CONFIG.hoseProtectWaterLiters,
+        WATER_CONFIG.hoseProtectFlowDemandLpm,
+      )
+    : null;
+  const useHose = Boolean(hasHose && hoseWaterCheck?.ok);
+
+  if (!useHose && !hasExt) {
+    return fail(
+      state,
+      hoseWaterCheck && !hoseWaterCheck.ok
+        ? hoseWaterCheck.reason
+        : 'Conecte uma linha de mangueira para estabelecer linha de contenção.',
+    );
+  }
+
+  const maxRange = useHose ? getHoseRange(ff) : 1;
   if (!inBounds(state, target.x, target.y)) return fail(state, 'Alvo inválido.');
   if (!hasClearLine(state, ff.pos, target, maxRange, 'water')) {
     return fail(state, 'Sem linha livre até essa passagem para criar linha de contenção.');
@@ -524,7 +741,21 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
   const nextTile = next.tiles[target.y][target.x];
   nextFf.ap -= 1;
 
-  if (!hasHose) {
+  let waterNote = '';
+  let truckDepleted = false;
+  if (useHose && hoseWaterCheck?.ok) {
+    const used = consumeWaterFromLine(
+      next,
+      hoseWaterCheck.line.id,
+      WATER_CONFIG.hoseProtectWaterLiters,
+      WATER_CONFIG.hoseProtectFlowDemandLpm,
+    );
+    truckDepleted = used.truckDepleted;
+    waterNote = ` [-${WATER_CONFIG.hoseProtectWaterLiters} L · ${used.sourceLabel}]`;
+    if (truckDepleted) {
+      waterNote += ' ALERTA: Reservatório da ABT esgotado (0 L)!';
+    }
+  } else {
     const ext = nextFf.equipment.find((e) => e.kind === 'extinguisher' && (e.charges ?? 0) > 0);
     if (ext && ext.charges !== undefined) ext.charges = Math.max(0, ext.charges - 1);
   }
@@ -538,13 +769,13 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
   }
   ensureMetrics(nextFf).containmentPlaced += 1;
 
-  const msg = `${nextFf.callsign} estabeleceu Linha de Contenção por ${turns} turno(s) — bloqueia avanço do fogo (-1 PA).`;
+  const msg = `${nextFf.callsign} estabeleceu Linha de Contenção por ${turns} turno(s) — bloqueia avanço do fogo (-1 PA).${waterNote}`;
   appendLog(next, msg);
   return {
     state: recomputeVisibility(next),
     ok: true,
     message: msg,
-    sound: 'hose',
+    sound: truckDepleted ? 'alarm' : useHose ? 'hose' : 'extinguisher',
     fxPos: target,
   };
 }
@@ -593,15 +824,16 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
   }
 
-  // 2. Gas Valve Shutoff
+  // 2. Gas / Fuel Valve Shutoff
   if (tile.gasValve && !tile.gasValveClosed) {
     nextFf.ap -= 1;
     nextTile.gasValveClosed = true;
     nextTile.gas = 0;
     next.hazardsIsolated = (next.hazardsIsolated ?? 0) + 1;
     ensureMetrics(nextFf).hazardsIsolated += 1;
+    const isFuel = tile.gasSourceKind === 'fuel';
     const fullPurge = nextFf.specialty === 'hazmat' || hasHazContainment;
-    // Reduce or fully purge gas across the same room
+    // Reduce or fully purge gas/fuel vapors across the same sector
     for (let y = 0; y < next.height; y++) {
       for (let x = 0; x < next.width; x++) {
         if (next.tiles[y][x].roomId === nextTile.roomId) {
@@ -610,9 +842,13 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
       }
     }
     const bonusNote = applyHazBonusAp();
-    const msg = fullPurge
-      ? `${nextFf.callsign} fechou o Registro de Gás e purgou toda a nuvem do cômodo (-1 PA).${bonusNote}`
-      : `${nextFf.callsign} fechou o Registro de Gás! Vazamento estancado e risco de explosão reduzido (-1 PA).${bonusNote}`;
+    const msg = isFuel
+      ? fullPurge
+        ? `${nextFf.callsign} fechou a Válvula de Combustível e neutralizou todo o vazamento na pista (-1 PA).${bonusNote}`
+        : `${nextFf.callsign} fechou a Válvula de Combustível! Vazamento estancado e risco de ignição reduzido (-1 PA).${bonusNote}`
+      : fullPurge
+        ? `${nextFf.callsign} fechou o Registro de Gás e purgou toda a nuvem do cômodo (-1 PA).${bonusNote}`
+        : `${nextFf.callsign} fechou o Registro de Gás! Vazamento estancado e risco de explosão reduzido (-1 PA).${bonusNote}`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
   }
@@ -675,12 +911,22 @@ export function performToggleEdge(state: TacticalGameState, ffId: string, adjace
         : `${nextFf.callsign} fechou a janela (-1 PA).`;
   }
 
+  const hoseAlerts =
+    (nextEdge.kind === 'door' && nextEdge.doorState === 'closed') ||
+    (nextEdge.kind === 'window' && nextEdge.windowState === 'closed')
+      ? revalidateHoseLinesAfterEdgeChange(next)
+      : [];
+
+  if (hoseAlerts.length > 0) {
+    msg += ` ${hoseAlerts.join(' ')}`;
+  }
+
   appendLog(next, msg);
   return {
     state: recomputeVisibility(next),
     ok: true,
     message: msg,
-    sound: 'door',
+    sound: hoseAlerts.length > 0 ? 'alarm' : 'door',
     fxPos: adjacentPos,
   };
 }
@@ -700,8 +946,49 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
   const targetTile = next.tiles[targetPos.y][targetPos.x];
 
+  // Priority 0: Extricate a victim trapped under rubble (Salvamento Técnico)
+  const edgeToTarget = dist === 1 ? getEdge(next.edges, ff.pos, targetPos) : undefined;
+  const edgeOpen =
+    dist === 0 ||
+    !edgeToTarget ||
+    edgeToTarget.kind === 'open' ||
+    edgeToTarget.doorState === 'open' ||
+    edgeToTarget.doorState === 'breached';
+
+  const trappedVictim = next.pois.find(
+    (p) =>
+      p.kind === 'victim' &&
+      p.revealed &&
+      !p.rescued &&
+      !p.lost &&
+      (p.trappedInRubble || p.behaviorState === 'trapped') &&
+      posEqual(p.pos, targetPos),
+  );
+  if (trappedVictim && edgeOpen) {
+    trappedVictim.trappedInRubble = false;
+    const isConscious = trappedVictim.victimProfile?.conscious !== false && trappedVictim.health > 35;
+    trappedVictim.behaviorState = isConscious ? 'injured_limited' : 'incapacitated';
+    trappedVictim.clinicalCondition = deriveVictimClinicalCondition(trappedVictim);
+    if (targetTile.rubble) {
+      targetTile.rubble = false;
+    }
+    nextFf.ap -= cost;
+    ensureMetrics(nextFf).rubbleCleared += 1;
+    let structNote = '';
+    if (nextFf.perks?.includes('tech_rubble_clear')) {
+      next.structuralIntegrity = Math.min(next.maxStructuralIntegrity, next.structuralIntegrity + 1);
+      structNote = ' (+1 integridade por escoramento!)';
+    }
+    const nextNeed = isConscious
+      ? 'agora pode receber APH ou auxílio para caminhar'
+      : 'agora pode receber APH e ser transportada';
+    const msg = `${nextFf.callsign} realizou desencarceramento de ${trappedVictim.name} (-${cost} PA) — ${nextNeed}.${structNote}`;
+    appendLog(next, msg);
+    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
+  }
+
   // Clear rubble first if reachable
-  if (targetTile.rubble && (dist === 0 || !getEdge(next.edges, ff.pos, targetPos) || getEdge(next.edges, ff.pos, targetPos)?.kind === 'open' || getEdge(next.edges, ff.pos, targetPos)?.doorState === 'open' || getEdge(next.edges, ff.pos, targetPos)?.doorState === 'breached')) {
+  if (targetTile.rubble && edgeOpen) {
     targetTile.rubble = false;
     nextFf.ap -= cost;
     ensureMetrics(nextFf).rubbleCleared += 1;
@@ -715,7 +1002,7 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }
 
-  if (dist !== 1) return fail(state, 'Selecione uma porta trancada, janela, parede interna ou escombros adjacentes.');
+  if (dist !== 1) return fail(state, 'Selecione uma porta trancada, janela, parede interna, escombros ou vítima presa adjacentes.');
 
   const key = edgeKey(ff.pos, targetPos);
   const edge = next.edges[key];
@@ -790,11 +1077,20 @@ export function performInspect(state: TacticalGameState, ffId: string, targetPos
     poi.revealed = true;
     if (poi.kind === 'victim') {
       ensureMetrics(nextFf).victimsLocated += 1;
+      const cond = deriveVictimClinicalCondition(poi);
+      poi.clinicalCondition = cond;
+      const behaviorLabel = poi.behaviorState ? VICTIM_BEHAVIOR_LABEL[poi.behaviorState] : 'Localizada';
+      const isAph = nextFf.specialty === 'paramedic' || Boolean(nextFf.perks?.includes('aph_triage'));
+      let triageNote = '';
+      if (isAph) {
+        poi.triageEvaluated = true;
+        poi.triagePriority = deriveTriagePriority(poi);
+        triageNote = ` · Triagem: ${TRIAGE_PRIORITY_SHORT[poi.triagePriority]}`;
+      }
+      msg = `${nextFf.callsign} localizou ${poi.name} — ${behaviorLabel}, condição aparente: ${VICTIM_CLINICAL_LABEL[cond]}${triageNote}.`;
+    } else {
+      msg = `${nextFf.callsign} verificou o ponto suspeito: alarme falso (${poi.name}).`;
     }
-    msg =
-      poi.kind === 'victim'
-        ? `${nextFf.callsign} localizou ${poi.name}! (${poi.health}% vitalidade — preste APH ou transporte).`
-        : `${nextFf.callsign} verificou o ponto suspeito: alarme falso (${poi.name}).`;
   } else {
     const room = next.mission.rooms.find((r) => r.id === next.tiles[targetPos.y][targetPos.x].roomId);
     msg = `${nextFf.callsign} inspecionou ${room?.name ?? 'cômodo'} e mapeou perigos próximos (-1 PA).`;
@@ -879,44 +1175,99 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
 
   // Priority 1: Assist injured/incapacitated teammate
   const other = next.firefighters.find(
-    (f) => f.id !== ffId && posEqual(f.pos, targetPos) && (f.status !== 'operational' || f.health < 90),
+    (f) => f.id !== ffId && posEqual(f.pos, targetPos) && (f.status !== 'operational' || f.health < 90 || f.heat >= 45 || (f.smokeExposure ?? 0) >= 28),
   );
   if (other) {
     nextFf.ap -= 1;
-    const baseHeal = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit') ? 40 : 22;
+    const isAphSpecialist = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit');
+    const baseHeal = isAphSpecialist ? 40 : 22;
     const heal = baseHeal + (hasTriage ? 15 : 0) + (hasFieldStab ? 15 : 0);
     other.health = Math.min(100, other.health + heal);
-    other.heat = Math.max(0, other.heat - 25);
-    other.exhaustion = Math.max(0, other.exhaustion - 25);
+    other.heat = Math.max(0, other.heat - (isAphSpecialist ? 35 : 22));
+    other.exhaustion = Math.max(0, other.exhaustion - (isAphSpecialist ? 35 : 22));
+    other.smokeExposure = Math.max(0, (other.smokeExposure ?? 0) - (isAphSpecialist ? 40 : 25));
     if (other.status === 'incapacitated' && other.health >= 20) {
       other.status = 'injured';
       other.maxAp = 3;
       other.ap = Math.max(other.ap, 1);
     } else if (other.health > 45 && other.exhaustion < 80) {
       other.status = 'operational';
-      other.maxAp = other.perks?.includes('tactical_ap') ? 5 : 4;
+      other.maxAp = computeFirefighterMaxAp(other);
     }
+    other.operationalCondition = computeFirefighterOperationalCondition(other);
     ensureMetrics(nextFf).victimsStabilized += 1;
-    const msg = `${nextFf.callsign} prestou socorro a ${other.callsign} (+${heal} HP, estado: ${other.status === 'operational' ? 'Operacional' : 'Ferido'}).`;
+    const msg = `${nextFf.callsign} prestou socorro a ${other.callsign} (condição operacional: ${FF_CONDITION_LABEL[other.operationalCondition]}).`;
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'medkit', fxPos: targetPos };
   }
 
-  // Priority 2: Stabilize a revealed victim
+  // Priority 2: Triage & Pre-Hospital Care (APH) on a revealed victim
   const victim = next.pois.find(
     (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && posEqual(p.pos, targetPos),
   );
   if (victim) {
     nextFf.ap -= 1;
-    const baseHeal = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit') ? 30 : 15;
+    const isAphSpecialist = nextFf.specialty === 'paramedic' || hasEquipment(nextFf, 'medkit');
+    const baseHeal = isAphSpecialist ? 30 : 15;
     const heal =
       baseHeal +
-      (nextFf.perks?.includes('fast_extract') ? 15 : 0) +
-      (hasTriage ? 15 : 0);
+      (nextFf.perks?.includes('fast_extract') ? 12 : 0) +
+      (hasTriage ? 14 : 0) +
+      (hasFieldStab ? 10 : 0);
+
+    const stepsDone: string[] = [];
+
+    // 1. Initial evaluation & triage priority assignment
+    if (!victim.triageEvaluated) {
+      victim.triageEvaluated = true;
+      victim.triagePriority = deriveTriagePriority(victim);
+      stepsDone.push(`triagem ${TRIAGE_PRIORITY_SHORT[victim.triagePriority]}`);
+    }
+
+    // 2. Hemorrhage control
+    if (victim.bleeding && !victim.hemorrhageControlled) {
+      victim.hemorrhageControlled = true;
+      victim.bleeding = false;
+      stepsDone.push('hemorragia controlada');
+    }
+
+    // 3. Wound care & mobility support
+    if (victim.wounded && !victim.woundTreated && (isAphSpecialist || victim.stabilized)) {
+      victim.woundTreated = true;
+      stepsDone.push('curativo aplicado');
+      if (victim.behaviorState === 'injured_limited' && !victim.trappedInRubble) {
+        victim.behaviorState = 'cooperative';
+      }
+    }
+
+    // 4. Calm panicked / disoriented victims so they cooperate during evacuation
+    if (victim.behaviorState === 'panicked' || victim.behaviorState === 'disoriented') {
+      victim.behaviorState = 'cooperative';
+      victim.calmedByTeam = true;
+      stepsDone.push('vítima acalmada');
+    }
+
+    // 5. Clinical stabilization & exposure mitigation
+    const wasAlreadyStabilized = victim.stabilized;
     victim.health = Math.min(100, victim.health + heal);
+    victim.smokeExposure = Math.max(0, (victim.smokeExposure ?? 0) - (isAphSpecialist ? 30 : 15));
+    victim.heatExposure = Math.max(0, (victim.heatExposure ?? 0) - (isAphSpecialist ? 30 : 15));
     victim.stabilized = true;
+    stepsDone.push('estabilizada');
+
+    // 6. Transport preparation (1-step for APH specialist / medkit; 2nd care step for non-APH)
+    if (!victim.transportPrepared && (isAphSpecialist || wasAlreadyStabilized)) {
+      victim.transportPrepared = true;
+      stepsDone.push('preparada para transporte');
+    }
+
+    // Refresh clinical condition & triage priority after treatment
+    victim.clinicalCondition = deriveVictimClinicalCondition(victim);
+    victim.triagePriority = deriveTriagePriority(victim);
+
     ensureMetrics(nextFf).victimsStabilized += 1;
-    const msg = `${nextFf.callsign} prestou atendimento inicial a ${victim.name} (estabilizada, ${victim.health}% vitalidade).`;
+    const condLabel = VICTIM_CLINICAL_LABEL[victim.clinicalCondition];
+    const msg = `${nextFf.callsign} realizou APH em ${victim.name} (${stepsDone.join(', ')} · condição: ${condLabel}).`;
     appendLog(next, msg);
     return { state: next, ok: true, message: msg, sound: 'medkit', fxPos: targetPos };
   }
@@ -933,12 +1284,51 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
   const next = cloneStateForAction(state);
   const nextFf = next.firefighters.find((f) => f.id === ffId)!;
 
+  // Release escorted walking victim if currently escorting
+  if (nextFf.escortingVictimId) {
+    const victim = next.pois.find((p) => p.id === nextFf.escortingVictimId);
+    if (!posEqual(nextFf.pos, targetPos) && !(victim && posEqual(victim.pos, targetPos))) {
+      return fail(state, 'Clique na sua própria posição para concluir ou interromper o acompanhamento.');
+    }
+    nextFf.ap -= 1;
+    nextFf.escortingVictimId = null;
+    if (victim) {
+      victim.escortedBy = null;
+      const rescuedNow = isSafeZoneTile(next, nextFf.pos) || isSafeZoneTile(next, victim.pos);
+      if (rescuedNow) {
+        victim.pos = isSafeZoneTile(next, nextFf.pos) ? { ...nextFf.pos } : { ...victim.pos };
+        victim.rescued = true;
+        const cond = deriveVictimClinicalCondition(victim);
+        victim.referredForCare =
+          cond !== 'estavel' ||
+          Boolean(victim.wounded) ||
+          Boolean(victim.bleeding) ||
+          (victim.smokeExposure ?? 0) >= 20;
+        ensureMetrics(nextFf).victimsRescued += 1;
+        const msg = `${nextFf.callsign} concluiu a condução de ${victim.name} até a Zona Segura!`;
+        appendLog(next, msg);
+        return { state: next, ok: true, message: msg, sound: 'rescue', fxPos: targetPos };
+      }
+      const vt = next.tiles[victim.pos.y][victim.pos.x];
+      const leftInDanger = vt.fire > 0 || vt.smoke >= 2 || (vt.gas ?? 0) > 0;
+      if (leftInDanger) {
+        victim.abandonedInHazard = true;
+      }
+      const msg = leftInDanger
+        ? `${nextFf.callsign} interrompeu o acompanhamento de ${victim.name} em área de risco (-1 PA). Atenção: vítima exposta!`
+        : `${nextFf.callsign} posicionou ${victim.name} em espera no local (-1 PA).`;
+      appendLog(next, msg);
+      return { state: next, ok: true, message: msg, sound: leftInDanger ? 'alarm' : 'pickup', fxPos: targetPos };
+    }
+  }
+
   // Drop if currently carrying
   if (nextFf.carryingId) {
     if (!posEqual(nextFf.pos, targetPos)) {
       return fail(state, 'Clique na sua própria posição para pousar a pessoa transportada.');
     }
     nextFf.ap -= 1;
+    let leftInDanger = false;
     if (nextFf.carryingKind === 'victim') {
       const victim = next.pois.find((p) => p.id === nextFf.carryingId);
       if (victim) {
@@ -946,35 +1336,83 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
         victim.pos = { ...nextFf.pos };
         if (isSafeZoneTile(next, nextFf.pos)) {
           victim.rescued = true;
+          victim.referredForCare = true;
+          victim.abandonedInHazard = false;
           ensureMetrics(nextFf).victimsRescued += 1;
+        } else {
+          const vt = next.tiles[victim.pos.y][victim.pos.x];
+          leftInDanger = vt.fire > 0 || vt.smoke >= 2 || (vt.gas ?? 0) > 0;
+          if (leftInDanger) {
+            victim.abandonedInHazard = true;
+          }
         }
       }
     }
     const rescuedNow = isSafeZoneTile(next, nextFf.pos);
     nextFf.carryingId = null;
     nextFf.carryingKind = null;
+    nextFf.carryTurns = 0;
     const msg = rescuedNow
-      ? `${nextFf.callsign} concluiu o resgate na Zona Segura!`
-      : `${nextFf.callsign} pousou a pessoa transportada no local (-1 PA).`;
+      ? `${nextFf.callsign} concluiu o resgate no Ponto de Triagem (Zona Segura)!`
+      : leftInDanger
+        ? `${nextFf.callsign} deixou a vítima em área com risco ativo (-1 PA). Alerta de agravamento!`
+        : `${nextFf.callsign} pousou a pessoa transportada no local (-1 PA).`;
     appendLog(next, msg);
-    return { state: next, ok: true, message: msg, sound: rescuedNow ? 'rescue' : 'pickup', fxPos: targetPos };
+    return { state: next, ok: true, message: msg, sound: rescuedNow ? 'rescue' : leftInDanger ? 'alarm' : 'pickup', fxPos: targetPos };
   }
 
   if (manhattan(nextFf.pos, targetPos) > 1 || !hasClearLine(next, nextFf.pos, targetPos, 1, 'water')) {
-    return fail(state, 'Aproxime-se da vítima com acesso livre para transportá-la.');
+    return fail(state, 'Aproxime-se da vítima com acesso livre para conduzi-la ou transportá-la.');
   }
 
-  // Pick up revealed victim
+  // Engage revealed victim (extrication check -> escort vs physical carry)
   const victim = next.pois.find(
-    (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && !p.carriedBy && posEqual(p.pos, targetPos),
+    (p) =>
+      p.kind === 'victim' &&
+      p.revealed &&
+      !p.rescued &&
+      !p.lost &&
+      !p.carriedBy &&
+      !p.escortedBy &&
+      posEqual(p.pos, targetPos),
   );
   if (victim) {
+    const mobility = getVictimMobilityMode(victim);
+    if (mobility === 'trapped') {
+      return fail(
+        state,
+        `${victim.name} está presa em escombros — use Arrombar [B] para desencarceramento técnico antes da retirada.`,
+      );
+    }
+
     nextFf.ap -= 1;
+    victim.abandonedInHazard = false;
+
+    if (mobility === 'can_escort' || mobility === 'assisted_walk') {
+      nextFf.escortingVictimId = victim.id;
+      victim.escortedBy = nextFf.id;
+      if (victim.behaviorState === 'panicked' || victim.behaviorState === 'disoriented') {
+        victim.behaviorState = 'cooperative';
+        victim.calmedByTeam = true;
+      }
+      const modeNote =
+        mobility === 'assisted_walk'
+          ? 'com apoio para caminhar (mobilidade reduzida)'
+          : 'a pé (acompanhando a guarnição sem sobrecarga)';
+      const msg = `${nextFf.callsign} iniciou a condução de ${victim.name} ${modeNote} — leve até a Zona Segura.`;
+      appendLog(next, msg);
+      return { state: next, ok: true, message: msg, sound: 'pickup', fxPos: targetPos };
+    }
+
+    // Incapacitated victim requires physical carry
     nextFf.carryingId = victim.id;
     nextFf.carryingKind = 'victim';
     victim.carriedBy = nextFf.id;
     victim.pos = { ...nextFf.pos };
-    const msg = `${nextFf.callsign} iniciou o transporte de ${victim.name} (movimento mais lento — leve à Zona Segura).`;
+    const prepNote = victim.transportPrepared
+      ? 'vítima preparada para transporte (deslocamento otimizado)'
+      : 'movimento mais lento — leve à Zona Segura';
+    const msg = `${nextFf.callsign} iniciou o transporte de ${victim.name} (${prepNote}).`;
     appendLog(next, msg);
     return { state: next, ok: true, message: msg, sound: 'pickup', fxPos: targetPos };
   }
@@ -993,7 +1431,7 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
     return { state: next, ok: true, message: msg, sound: 'pickup', fxPos: targetPos };
   }
 
-  return fail(state, 'Nenhuma vítima revelada ou colega incapacitado para carregar.');
+  return fail(state, 'Nenhuma vítima revelada ou colega incapacitado para conduzir ou carregar.');
 }
 
 export function performResupply(state: TacticalGameState, ffId: string): ActionResult {
@@ -1011,12 +1449,15 @@ export function performResupply(state: TacticalGameState, ffId: string): ActionR
   nextFf.air = 100;
   nextFf.heat = Math.max(0, nextFf.heat - 35);
   nextFf.exhaustion = Math.max(0, nextFf.exhaustion - 30);
+  nextFf.smokeExposure = 0;
+  nextFf.carryTurns = 0;
+  nextFf.operationalCondition = computeFirefighterOperationalCondition(nextFf);
   for (const eq of nextFf.equipment) {
     if (eq.maxCharges !== undefined) {
       eq.charges = eq.maxCharges;
     }
   }
-  const msg = `${nextFf.callsign} reabasteceu cilindro de ar (100%) e recarregou equipamentos na viatura ABT (-1 PA).`;
+  const msg = `${nextFf.callsign} reabasteceu cilindro do EPR (Cheio), reduziu calor/desgaste e recarregou equipamentos na ABT (-1 PA).`;
   appendLog(next, msg);
   return { state: next, ok: true, message: msg, sound: 'resupply', fxPos: nextFf.pos };
 }
@@ -1048,7 +1489,16 @@ export function performTradeEquipment(
   nextPartner.equipment.push(item);
   nextFf.ap -= 1;
 
-  const msg = `${nextFf.callsign} transferiu ${item.name} para ${nextPartner.callsign} (-1 PA).`;
+  let hoseNote = '';
+  if (item.kind === 'hose') {
+    const prevLen = next.waterSystem.hoseLines.length;
+    next.waterSystem.hoseLines = next.waterSystem.hoseLines.filter((l) => l.firefighterId !== ffId);
+    if (next.waterSystem.hoseLines.length < prevLen) {
+      hoseNote = ' (linha anterior desconectada).';
+    }
+  }
+
+  const msg = `${nextFf.callsign} transferiu ${item.name} para ${nextPartner.callsign} (-1 PA).${hoseNote}`;
   appendLog(next, msg);
   return { state: next, ok: true, message: msg, sound: 'trade', fxPos: targetPos };
 }
@@ -1135,4 +1585,359 @@ export function performCallReinforcement(state: TacticalGameState): ActionResult
     fxPos: spawnPos,
   };
 }
+
+/**
+ * Establishes or reconnects a physical hose line between a water source (ABT truck or connected hydrant)
+ * and a hose-equipped firefighter along the shortest valid path within max length.
+ */
+export function performEstablishHoseLine(
+  state: TacticalGameState,
+  ffId: string,
+  sourceKind: WaterSourceKind,
+  sourceId: string,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado.`);
+  if (ff.ap < 1) return fail(state, 'Pontos de ação insuficientes.');
+  if (!hasEquipment(ff, 'hose')) {
+    return fail(state, `${ff.callsign} não possui mangueira equipada para estender linha.`);
+  }
+
+  let sourcePos: GridPos;
+  let sourceLabel: string;
+  if (sourceKind === 'truck') {
+    sourcePos = { ...state.waterSystem.truckPos };
+    sourceLabel = 'Viatura ABT-04';
+  } else {
+    const hydrant = getHydrantById(state, sourceId);
+    if (!hydrant || !hydrant.operational) {
+      return fail(state, 'Hidrante não encontrado ou inoperante.');
+    }
+    if (!hydrant.connected) {
+      return fail(
+        state,
+        `${hydrant.name} ainda não foi acoplado! Aproxime um bombeiro e conecte o hidrante primeiro.`,
+      );
+    }
+    sourcePos = { ...hydrant.pos };
+    sourceLabel = hydrant.name;
+  }
+
+  const maxLen = WATER_CONFIG.hoseMaxLengthCells;
+  const path = computeHosePath(state, sourcePos, ff.pos, maxLen);
+  if (!path) {
+    return fail(
+      state,
+      `Impossível traçar linha até ${sourceLabel}: distância acima de ${maxLen} células ou passagem bloqueada por porta fechada/escombros.`,
+    );
+  }
+
+  const next = cloneStateForAction(state);
+  const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+  nextFf.ap -= 1;
+
+  const isTruckEmpty = sourceKind === 'truck' && next.waterSystem.truckWaterLiters <= 0;
+  const newLine: HoseLineState = {
+    id: `hose_${ffId}`,
+    firefighterId: ffId,
+    sourceKind,
+    sourceId: sourceKind === 'truck' ? TRUCK_SOURCE_ID : sourceId,
+    sourcePos,
+    path,
+    maxLength: maxLen,
+    status: isTruckEmpty ? 'no_water' : 'connected',
+    statusReason: isTruckEmpty ? 'Reservatório da viatura ABT esgotado (0 L).' : undefined,
+  };
+
+  next.waterSystem.hoseLines = next.waterSystem.hoseLines.filter((l) => l.firefighterId !== ffId);
+  next.waterSystem.hoseLines.push(newLine);
+  next.waterSystem.telemetry.hoseLinesEstablished += 1;
+  if (!next.waterSystem.telemetry.sourcesUsed.includes(sourceLabel)) {
+    next.waterSystem.telemetry.sourcesUsed.push(sourceLabel);
+  }
+
+  const len = getHoseLineLength(newLine);
+  const emptyWarn = isTruckEmpty ? ' (ATENÇÃO: reservatório ABT sem água — reabasteça em um hidrante!)' : '';
+  const msg = `${nextFf.callsign} estendeu linha de mangueira a partir de ${sourceLabel} (${len}/${maxLen} cél., -1 PA).${emptyWarn}`;
+  appendLog(next, msg);
+  return {
+    state: next,
+    ok: true,
+    message: msg,
+    sound: isTruckEmpty ? 'alarm' : 'resupply',
+    fxPos: sourcePos,
+  };
+}
+
+/**
+ * Connects a street/industrial hydrant (requires proximity <= 1 tile and 1 PA).
+ * If the firefighter also carries a hose, immediately establishes their hose line to this hydrant.
+ */
+export function performConnectHydrant(
+  state: TacticalGameState,
+  ffId: string,
+  hydrantPos: GridPos,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado.`);
+  if (ff.ap < 1) return fail(state, 'Pontos de ação insuficientes.');
+
+  const hydrant = getHydrantAt(state, hydrantPos);
+  if (!hydrant || !hydrant.operational) {
+    return fail(state, 'Nenhum hidrante operacional nessa célula.');
+  }
+  if (manhattan(ff.pos, hydrant.pos) > 1) {
+    return fail(state, `Aproxime-se do ${hydrant.name} (distância máx. 1 célula) para acoplar a tomada.`);
+  }
+  if (hydrant.connected) {
+    return fail(state, `${hydrant.name} já está conectado e pressurizado.`);
+  }
+
+  const next = cloneStateForAction(state);
+  const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+  const nextHyd = next.waterSystem.hydrants.find((h) => h.id === hydrant.id)!;
+  nextFf.ap -= 1;
+  nextHyd.connected = true;
+
+  if (!next.waterSystem.telemetry.sourcesUsed.includes(nextHyd.name)) {
+    next.waterSystem.telemetry.sourcesUsed.push(nextHyd.name);
+  }
+
+  let extra = '';
+  if (hasEquipment(nextFf, 'hose')) {
+    const path = computeHosePath(next, nextHyd.pos, nextFf.pos, WATER_CONFIG.hoseMaxLengthCells);
+    if (path) {
+      const line: HoseLineState = {
+        id: `hose_${ffId}`,
+        firefighterId: ffId,
+        sourceKind: 'hydrant',
+        sourceId: nextHyd.id,
+        sourcePos: { ...nextHyd.pos },
+        path,
+        maxLength: WATER_CONFIG.hoseMaxLengthCells,
+        status: 'connected',
+      };
+      next.waterSystem.hoseLines = next.waterSystem.hoseLines.filter((l) => l.firefighterId !== ffId);
+      next.waterSystem.hoseLines.push(line);
+      next.waterSystem.telemetry.hoseLinesEstablished += 1;
+      extra = ` Linha de ataque acoplada (${getHoseLineLength(line)}/${line.maxLength} cél.)!`;
+    }
+  }
+
+  const msg = `${nextFf.callsign} conectou e pressurizou ${nextHyd.name} (${nextHyd.flowRateLpm} L/min contínuo, -1 PA).${extra}`;
+  appendLog(next, msg);
+  return {
+    state: next,
+    ok: true,
+    message: msg,
+    sound: 'resupply',
+    fxPos: hydrant.pos,
+  };
+}
+
+/**
+ * Connects a supply line from a connected hydrant to the ABT truck and immediately transfers water.
+ * Also enables automatic turn-by-turn ABT replenishment while the hydrant stays within supply range.
+ */
+export function performRefillTruckFromHydrant(
+  state: TacticalGameState,
+  ffId: string,
+  hydrantId?: string,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado.`);
+  if (ff.ap < 1) return fail(state, 'Pontos de ação insuficientes.');
+
+  const candidateHydrant = hydrantId
+    ? getHydrantById(state, hydrantId)
+    : state.waterSystem.hydrants.find(
+        (h) =>
+          h.operational &&
+          h.connected &&
+          (manhattan(ff.pos, h.pos) <= 1 || (isResupplyTile(state, ff.pos) && canHydrantSupplyTruck(state, h))),
+      );
+
+  if (!candidateHydrant || !candidateHydrant.operational) {
+    return fail(state, 'Nenhum hidrante conectado próximo para reabastecer a viatura ABT.');
+  }
+  if (!candidateHydrant.connected) {
+    return fail(state, `Conecte primeiro o ${candidateHydrant.name} antes de puxar a linha adutora.`);
+  }
+
+  const nearHydrant = manhattan(ff.pos, candidateHydrant.pos) <= 1;
+  const nearTruck = isResupplyTile(state, ff.pos);
+  if (!nearHydrant && !nearTruck) {
+    return fail(state, `Aproxime-se do ${candidateHydrant.name} ou da Viatura ABT para reabastecer.`);
+  }
+  if (!canHydrantSupplyTruck(state, candidateHydrant)) {
+    return fail(
+      state,
+      `${candidateHydrant.name} está longe demais da Viatura ABT (máx. ${WATER_CONFIG.supplyLineMaxLengthCells} células). Reposicione a ABT ou use outro hidrante.`,
+    );
+  }
+  if (
+    candidateHydrant.supplyingTruck &&
+    state.waterSystem.truckWaterLiters >= state.waterSystem.truckMaxWaterLiters
+  ) {
+    return fail(state, 'Reservatório da Viatura ABT já está em 100% e recebendo adutora contínua.');
+  }
+
+  const next = cloneStateForAction(state);
+  const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+  const nextHyd = next.waterSystem.hydrants.find((h) => h.id === candidateHydrant.id)!;
+  nextFf.ap -= 1;
+  nextHyd.supplyingTruck = true;
+
+  const prevLiters = next.waterSystem.truckWaterLiters;
+  next.waterSystem.truckWaterLiters = Math.min(
+    next.waterSystem.truckMaxWaterLiters,
+    next.waterSystem.truckWaterLiters + WATER_CONFIG.hydrantRefillLitersPerAction,
+  );
+  const added = next.waterSystem.truckWaterLiters - prevLiters;
+  next.waterSystem.telemetry.refillsCount += 1;
+  if (!next.waterSystem.telemetry.sourcesUsed.includes(nextHyd.name)) {
+    next.waterSystem.telemetry.sourcesUsed.push(nextHyd.name);
+  }
+
+  // Restore any truck lines that were dry
+  for (const line of next.waterSystem.hoseLines) {
+    if (line.sourceKind === 'truck' && line.status === 'no_water' && next.waterSystem.truckWaterLiters > 0) {
+      line.status = 'connected';
+      line.statusReason = undefined;
+    }
+  }
+
+  const msg =
+    added > 0
+      ? `${nextFf.callsign} abasteceu a Viatura ABT via ${nextHyd.name} (+${added} L → ${next.waterSystem.truckWaterLiters}/${next.waterSystem.truckMaxWaterLiters} L) e ativou adutora contínua (-1 PA).`
+      : `${nextFf.callsign} acoplou linha adutora do ${nextHyd.name} à Viatura ABT (reabastecimento automático por turno ativado, -1 PA).`;
+  appendLog(next, msg);
+  return {
+    state: next,
+    ok: true,
+    message: msg,
+    sound: 'resupply',
+    fxPos: next.waterSystem.truckPos,
+  };
+}
+
+/**
+ * Unified map click handler for `'hose_line'` mode:
+ * - Click ABT truck -> establish/reconnect hose line from truck
+ * - Click unconnected hydrant -> connect hydrant (and attach hose if equipped)
+ * - Click connected hydrant -> attach hose (or refill ABT if adjacent and already attached / no hose)
+ */
+export function performHoseLineAction(
+  state: TacticalGameState,
+  ffId: string,
+  targetPos: GridPos,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+
+  const hydrant = getHydrantAt(state, targetPos);
+  if (hydrant) {
+    if (!hydrant.connected) {
+      return performConnectHydrant(state, ffId, targetPos);
+    }
+    const existingLine = getFirefighterHoseLine(state, ffId);
+    const alreadyOnThisHydrant =
+      existingLine?.sourceKind === 'hydrant' &&
+      existingLine.sourceId === hydrant.id &&
+      existingLine.status === 'connected';
+
+    if (
+      (!hasEquipment(ff, 'hose') || alreadyOnThisHydrant) &&
+      manhattan(ff.pos, hydrant.pos) <= 1 &&
+      canHydrantSupplyTruck(state, hydrant)
+    ) {
+      return performRefillTruckFromHydrant(state, ffId, hydrant.id);
+    }
+
+    return performEstablishHoseLine(state, ffId, 'hydrant', hydrant.id);
+  }
+
+  if (isTruckAnchorTile(state, targetPos)) {
+    return performEstablishHoseLine(state, ffId, 'truck', TRUCK_SOURCE_ID);
+  }
+
+  return fail(
+    state,
+    'Clique na Viatura ABT ou em um Hidrante para conectar/estender a linha de mangueira.',
+  );
+}
+
+/**
+ * Releases the firefighter's active hose line (0 PA) so they can advance freely beyond 8 cells.
+ */
+export function performDisconnectHoseLine(state: TacticalGameState, ffId: string): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  const line = getFirefighterHoseLine(state, ffId);
+  if (!line) return fail(state, `${ff.callsign} não possui linha de mangueira conectada.`);
+
+  const next = cloneStateForAction(state);
+  next.waterSystem.hoseLines = next.waterSystem.hoseLines.filter((l) => l.firefighterId !== ffId);
+  const msg = `${ff.callsign} desacoplou a linha de mangueira (0 PA).`;
+  appendLog(next, msg);
+  return { state: next, ok: true, message: msg, sound: 'door', fxPos: ff.pos };
+}
+
+/**
+ * Repositions the ABT fire engine along the street safe zone (x = 0, y = 2..6).
+ * Updates all truck-fed hose lines and hydrant supply line feasibility cleanly.
+ */
+export function performPositionTruck(state: TacticalGameState, targetPos: GridPos): ActionResult {
+  const maxY = Math.min(6, state.height - 2);
+  if (targetPos.x !== 0 || targetPos.y < 2 || targetPos.y > maxY) {
+    return fail(state, 'A viatura ABT só pode ser posicionada na faixa viária da Zona Segura (coluna esquerda).');
+  }
+  if (getFirefighterAt(state, targetPos)) {
+    return fail(state, 'Retire o bombeiro dessa célula antes de manobrar a viatura ABT.');
+  }
+
+  const next = cloneStateForAction(state);
+  next.waterSystem.truckPos = { ...targetPos };
+
+  const alerts: string[] = [];
+  for (const line of next.waterSystem.hoseLines) {
+    if (line.sourceKind !== 'truck') continue;
+    line.sourcePos = { ...targetPos };
+    if (line.status === 'connected' || line.status === 'no_water') {
+      const ff = next.firefighters.find((f) => f.id === line.firefighterId);
+      if (!ff) continue;
+      const newPath = computeHosePath(next, targetPos, ff.pos, line.maxLength);
+      if (newPath) {
+        line.path = newPath;
+      } else {
+        line.status = 'disconnected';
+        line.statusReason = 'Manobra da ABT excedeu o comprimento da mangueira — reconecte com "Linha [H]".';
+        next.waterSystem.telemetry.supplyInterruptions += 1;
+        alerts.push(`Linha de ${ff.callsign} desconectada pela manobra.`);
+      }
+    }
+  }
+
+  for (const h of next.waterSystem.hydrants) {
+    if (h.supplyingTruck && !canHydrantSupplyTruck(next, h)) {
+      h.supplyingTruck = false;
+      alerts.push(`Adutora do ${h.name} soltou ao afastar a ABT.`);
+    }
+  }
+
+  const extra = alerts.length > 0 ? ` ${alerts.join(' ')}` : '';
+  const msg = `Viatura ABT-04 reposicionada na faixa (${targetPos.x + 1}, ${targetPos.y + 1}).${extra}`;
+  appendLog(next, msg);
+  return {
+    state: next,
+    ok: true,
+    message: msg,
+    sound: alerts.length > 0 ? 'alarm' : 'door',
+    fxPos: targetPos,
+  };
+}
+
 

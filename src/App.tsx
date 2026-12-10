@@ -11,12 +11,16 @@ import {
   performBreach,
   performCallReinforcement,
   performCarryOrDrop,
+  performDisconnectHoseLine,
   performFightFire,
   performFirstAid,
+  performHoseLineAction,
   performInspect,
   performIsolate,
   performMove,
+  performPositionTruck,
   performProtect,
+  performRefillTruckFromHydrant,
   performResupply,
   performSupport,
   performThermalScan,
@@ -232,16 +236,18 @@ export function App() {
     setGameState((prev) => setActionMode(prev, mode));
     const hints: Record<ActionMode, string> = {
       move: 'Clique em uma célula destacada em azul para deslocar o bombeiro.',
-      hose: 'Clique em um foco de incêndio ou brasa em linha reta (alcance até 2 células).',
-      extinguisher: 'Clique em um foco adjacente ou na sua própria célula para usar o extintor.',
+      hose: 'Clique em um foco de incêndio ou brasa em linha reta (requer linha de mangueira pressurizada).',
+      hose_line: 'Clique na Viatura ABT ou em um Hidrante destacado para acoplar/estender linha de mangueira (máx. 8 células).',
+      truck_pos: 'Clique na faixa viária destacada em âmbar (coluna esquerda) para reposicionar a Viatura ABT-04 (0 PA).',
+      extinguisher: 'Clique em um foco adjacente ou na sua própria célula para usar o extintor (independente de água).',
       protect: 'Clique em uma célula ou passagem adjacente para criar linha de contenção úmida (bloqueia avanço do fogo).',
       isolate: 'Clique em quadro elétrico, registro de gás ou inflamável adjacente/local para isolar o risco.',
       door: 'Clique no cômodo através de uma porta ou janela adjacente para abrir ou fechar.',
       breach: 'Clique em uma porta trancada, janela, parede interna ou escombros adjacentes.',
       inspect: 'Clique em um ponto suspeito (?) ou cômodo adjacente para investigar.',
       thermal: 'Clique na posição atual ou direção adjacente para varredura térmica através da fumaça.',
-      first_aid: 'Clique em uma vítima revelada ou colega ferido adjacente para prestar socorro.',
-      carry: 'Clique em uma vítima revelada ou bombeiro incapacitado adjacente para carregar/soltar.',
+      first_aid: 'Clique em uma vítima revelada ou colega ferido adjacente para triagem e atendimento APH.',
+      carry: 'Clique em uma vítima revelada para conduzi-la a pé ou carregar (se incapacitada), ou em si mesmo para concluir.',
       trade: 'Clique em um bombeiro adjacente para transferir sua ferramenta principal.',
       support: 'Clique em um aliado até 3 células para conceder +1 PA neste turno.',
     };
@@ -251,6 +257,15 @@ export function App() {
   const handleTileClick = useCallback(
     (pos: GridPos) => {
       if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      if (gameState.activeMode === 'truck_pos') {
+        const res = performPositionTruck(gameState, pos);
+        applyActionResult(res, gameState.waterSystem.truckPos, 'support');
+        if (res.ok) {
+          setGameState((prev) => setActionMode(prev, 'move'));
+        }
+        return;
+      }
+
       const selectedFf = getSelectedFirefighter(gameState);
       if (!selectedFf) return;
 
@@ -261,6 +276,16 @@ export function App() {
         );
         if (clickedFf) {
           handleSelectFirefighter(clickedFf.id);
+          return;
+        }
+        // Clicking directly on a revealed victim inspects their progressive status & available actions
+        const clickedVictim = gameState.pois.find(
+          (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && !p.carriedBy && posEqual(p.pos, pos),
+        );
+        if (clickedVictim) {
+          setGameState((prev) => setInspectedTile(prev, pos));
+          setFeedbackText(`Vítima selecionada: ${clickedVictim.name}. Confira o painel à direita para triagem e ações.`);
+          soundEngine.play('select');
           return;
         }
       }
@@ -274,6 +299,10 @@ export function App() {
           break;
         case 'hose':
           res = performFightFire(gameState, selectedFf.id, pos, 'hose');
+          fxKind = 'water';
+          break;
+        case 'hose_line':
+          res = performHoseLineAction(gameState, selectedFf.id, pos);
           fxKind = 'water';
           break;
         case 'extinguisher':
@@ -321,6 +350,15 @@ export function App() {
           break;
       }
 
+      if (res.ok && (gameState.activeMode === 'inspect' || gameState.activeMode === 'first_aid')) {
+        const hasVictimAtPos = res.state.pois.some(
+          (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && posEqual(p.pos, pos),
+        );
+        if (hasVictimAtPos) {
+          res = { ...res, state: setInspectedTile(res.state, pos) };
+        }
+      }
+
       applyActionResult(res, selectedFf.pos, fxKind);
     },
     [gameState, isTurnAnimating, handleSelectFirefighter, applyActionResult],
@@ -337,6 +375,27 @@ export function App() {
     const res = performResupply(gameState, ff.id);
     applyActionResult(res, ff.pos, 'aid');
   }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleRefillTruck = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const ff = getSelectedFirefighter(gameState);
+    if (!ff) return;
+    const res = performRefillTruckFromHydrant(gameState, ff.id);
+    applyActionResult(res, ff.pos, 'water');
+  }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleDisconnectHose = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const ff = getSelectedFirefighter(gameState);
+    if (!ff) return;
+    const res = performDisconnectHoseLine(gameState, ff.id);
+    applyActionResult(res, ff.pos);
+  }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleTogglePositionTruck = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    handleSelectMode(gameState.activeMode === 'truck_pos' ? 'move' : 'truck_pos');
+  }, [gameState.phase, gameState.activeMode, isTurnAnimating, handleSelectMode]);
 
   const handleToggleScba = useCallback(() => {
     if (gameState.phase !== 'playing' || isTurnAnimating) return;
@@ -494,6 +553,8 @@ export function App() {
       const modeHotkeys: Record<string, ActionMode> = {
         q: 'move',
         w: 'hose',
+        h: 'hose_line',
+        k: 'truck_pos',
         e: 'extinguisher',
         z: 'protect',
         j: 'isolate',
@@ -553,6 +614,7 @@ export function App() {
           isTurnAnimating={isTurnAnimating}
           showLogDrawer={showLogDrawer}
           onCallReinforcement={handleCallReinforcement}
+          onTogglePositionTruck={handleTogglePositionTruck}
           onToggleMute={handleToggleMute}
           onTogglePause={handleTogglePause}
           onRestart={() => startMission()}
@@ -582,6 +644,7 @@ export function App() {
             onToggleLogDrawer={() => setShowLogDrawer((v) => !v)}
             onCloseInspector={() => setGameState((prev) => setInspectedTile(prev, null))}
             onDismissFieldAlert={handleDismissFieldAlert}
+            onSelectMode={handleSelectMode}
           />
         )}
       </div>
@@ -623,6 +686,8 @@ export function App() {
           onSelectFirefighter={handleSelectFirefighter}
           onSelectMode={handleSelectMode}
           onResupply={handleResupply}
+          onRefillTruck={handleRefillTruck}
+          onDisconnectHose={handleDisconnectHose}
           onToggleScba={handleToggleScba}
           onToggleSquad={handleToggleSquad}
           onEndTurn={handleEndTurn}

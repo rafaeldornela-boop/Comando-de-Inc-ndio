@@ -4,6 +4,15 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getValidTargetsForMode } from '../game/actions';
 import { computeReachableTiles, posKey } from '../game/map';
 import { ActionMode, Edge, GridPos, TacticalGameState, TurnEvent } from '../game/types';
+import { computeHosePath, WATER_CONFIG } from '../game/water';
+import {
+  buildHoseLine3DGroup,
+  buildTruckSupplyLine3DGroup,
+  createHydrant3DModel,
+  disposeObject3DTree,
+  Hydrant3DVisual,
+  updateHydrant3DVisual,
+} from './hydrantsAndHoses';
 import {
   createFirefighterModel,
   createFireTruckModel,
@@ -77,6 +86,10 @@ function getModeColorHex(mode: ActionMode): number {
     case 'trade':
     case 'support':
       return 0xa78bfa;
+    case 'hose_line':
+      return 0x06b6d4;
+    case 'truck_pos':
+      return 0xf59e0b;
   }
 }
 
@@ -134,6 +147,10 @@ interface PoiVisual {
   victimGroup: THREE.Group;
   articulatedVictim: ArticulatedVictimVisual;
   statusRing: THREE.Mesh;
+  worldX: number;
+  worldZ: number;
+  targetX: number;
+  targetZ: number;
 }
 
 interface FxVisual {
@@ -166,7 +183,12 @@ export class TacticalScene3D {
   private edgeVisuals = new Map<string, EdgeVisual>();
   private ffVisuals = new Map<string, FirefighterVisual>();
   private poiVisuals = new Map<string, PoiVisual>();
+  private waterVisualGroup = new THREE.Group();
+  private hydrantVisuals = new Map<string, Hydrant3DVisual>();
+  private hoseLineVisuals = new Map<string, { sig: string; group: THREE.Group }>();
+  private supplyLineVisuals = new Map<string, { sig: string; group: THREE.Group }>();
   private fireTruck: { group: THREE.Group; beaconRed: THREE.Mesh; beaconBlue: THREE.Mesh } | null = null;
+  private truckTargetZ = 0;
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
@@ -506,6 +528,44 @@ export class TacticalScene3D {
         roughness: 0.9,
         metalness: 0.06,
       }),
+      lobby: new THREE.MeshStandardMaterial({
+        map: this.textures.tileFloor,
+        color: 0xe2e8f0,
+        roughness: 0.34,
+        metalness: 0.14,
+      }),
+      forecourt: new THREE.MeshStandardMaterial({
+        map: this.textures.forecourtTile,
+        color: 0xcbd5e1,
+        roughness: 0.8,
+        metalness: 0.08,
+      }),
+      oil_bay: new THREE.MeshStandardMaterial({
+        map: this.textures.concreteFloor,
+        color: 0x525b66,
+        roughness: 0.84,
+        metalness: 0.12,
+      }),
+      vegetation: new THREE.MeshStandardMaterial({
+        map: this.textures.grassDry,
+        color: 0xe7dfaf,
+        roughness: 0.95,
+        metalness: 0.02,
+      }),
+      barn: new THREE.MeshStandardMaterial({
+        map: this.textures.dirtRoad,
+        color: 0xc8b294,
+        roughness: 0.92,
+        metalness: 0.03,
+      }),
+      rural_house: new THREE.MeshStandardMaterial({
+        map: this.textures.woodFloor,
+        bumpMap: this.textures.bumpNoise,
+        bumpScale: 0.015,
+        color: 0xdcc7ae,
+        roughness: 0.78,
+        metalness: 0.04,
+      }),
     };
 
     const flameOuterMat = new THREE.MeshBasicMaterial({
@@ -627,11 +687,11 @@ export class TacticalScene3D {
         electricMesh.visible = false;
         this.missionGroup.add(electricMesh);
 
-        // Volumetric toxic/explosive Gas Cloud sprite
+        // Volumetric toxic/explosive Gas or Fuel Vapor Cloud sprite
         const gasSprite = new THREE.Sprite(
           new THREE.SpriteMaterial({
             map: this.textures.smokePuff,
-            color: 0x4ade80,
+            color: tile.gasSourceKind === 'fuel' ? 0xeab308 : 0x4ade80,
             transparent: true,
             opacity: 0.5,
             depthWrite: false,
@@ -759,10 +819,63 @@ export class TacticalScene3D {
       this.tileVisuals.push(row);
     }
 
-    // 2. Hero ABT-04 Fire Engine in Safe Zone at (0, 4.5)
+    // 2. Hero ABT-04 Fire Engine in Safe Zone positioned from waterSystem.truckPos
     this.fireTruck = createFireTruckModel(this.textures.contactShadow);
-    this.fireTruck.group.position.set(this.gridToWorldX(0), 0, this.gridToWorldZ(4.5));
+    const tp = state.waterSystem.truckPos;
+    this.truckTargetZ = this.gridToWorldZ(tp.y);
+    this.fireTruck.group.position.set(this.gridToWorldX(tp.x), 0, this.truckTargetZ);
     this.missionGroup.add(this.fireTruck.group);
+
+    // 2B. Identifiable 3D Ponto de Triagem / Encontro (Medical Staging Tarp in Safe Zone)
+    const triageTile =
+      state.mission.safeZoneTiles.find((t) => t.x === 1 && t.y <= 3) ??
+      state.mission.safeZoneTiles[0];
+    if (triageTile) {
+      const triageGroup = new THREE.Group();
+      const tx = this.gridToWorldX(triageTile.x);
+      const tz = this.gridToWorldZ(triageTile.y);
+      triageGroup.position.set(tx, 0.015, tz);
+
+      const tarpMat = new THREE.MeshStandardMaterial({
+        color: 0x0f766e,
+        roughness: 0.78,
+        metalness: 0.05,
+      });
+      const tarp = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.018, 0.76), tarpMat);
+      tarp.receiveShadow = true;
+      triageGroup.add(tarp);
+
+      // Subtle emerald-white medical cross emblem on tarp
+      const crossMat = new THREE.MeshBasicMaterial({ color: 0xecfdf5 });
+      const barH = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.008, 0.09), crossMat);
+      barH.position.y = 0.012;
+      triageGroup.add(barH);
+      const barV = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.008, 0.32), crossMat);
+      barV.position.y = 0.012;
+      triageGroup.add(barV);
+
+      // Compact APH staging signpost at edge of mat
+      const postMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.4 });
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.45, 6), postMat);
+      post.position.set(-0.34, 0.22, -0.34);
+      triageGroup.add(post);
+
+      const triageLabel = createLabelSprite('TRIAGEM APH', {
+        bg: 'rgba(6, 78, 59, 0.88)',
+        border: '#34D399',
+        color: '#ECFDF5',
+        fontSize: 22,
+        width: 196,
+        height: 40,
+        scaleX: 0.76,
+        scaleY: 0.16,
+      });
+      triageLabel.position.set(-0.28, 0.52, -0.34);
+      triageLabel.renderOrder = 5;
+      triageGroup.add(triageLabel);
+
+      this.missionGroup.add(triageGroup);
+    }
 
     // 3. Build 3D Cutaway Walls, Doors & Windows along Edges with scenario-matched materials
     const extWallMat = new THREE.MeshStandardMaterial({
@@ -953,21 +1066,125 @@ export class TacticalScene3D {
 
     for (const poi of state.pois) {
       const model = createPoi3DModel(poi);
-      model.root.position.set(this.gridToWorldX(poi.pos.x), 0, this.gridToWorldZ(poi.pos.y));
+      const wx = this.gridToWorldX(poi.pos.x);
+      const wz = this.gridToWorldZ(poi.pos.y);
+      model.root.position.set(wx, 0, wz);
       this.missionGroup.add(model.root);
       this.poiVisuals.set(poi.id, {
         id: poi.id,
         ...model,
+        worldX: wx,
+        worldZ: wz,
+        targetX: wx,
+        targetZ: wz,
       });
     }
   }
 
+  private buildHydrants(state: TacticalGameState): void {
+    for (const h of state.waterSystem.hydrants) {
+      const hv = createHydrant3DModel(h, this.textures.contactShadow);
+      hv.root.position.set(this.gridToWorldX(h.pos.x), 0, this.gridToWorldZ(h.pos.y));
+      this.waterVisualGroup.add(hv.root);
+      this.hydrantVisuals.set(h.id, hv);
+    }
+  }
+
+  private syncWaterVisuals(state: TacticalGameState): void {
+    // 1. Update hydrant rings & valve glow incrementally
+    for (const h of state.waterSystem.hydrants) {
+      const hv = this.hydrantVisuals.get(h.id);
+      if (hv) {
+        updateHydrant3DVisual(hv, h);
+      }
+    }
+
+    // 2. Incrementally sync physical attack hose lines (rebuild ONLY changed signatures)
+    const activeLineIds = new Set(state.waterSystem.hoseLines.map((l) => l.id));
+    for (const [id, entry] of this.hoseLineVisuals.entries()) {
+      if (!activeLineIds.has(id)) {
+        this.waterVisualGroup.remove(entry.group);
+        disposeObject3DTree(entry.group);
+        this.hoseLineVisuals.delete(id);
+      }
+    }
+
+    state.waterSystem.hoseLines.forEach((line, idx) => {
+      const pathSig = line.path.map((p) => `${p.x},${p.y}`).join(';');
+      const sig = `${line.sourceKind}|${line.sourceId}|${line.status}|${idx}|${pathSig}`;
+      const existing = this.hoseLineVisuals.get(line.id);
+      if (existing && existing.sig === sig) return;
+
+      if (existing) {
+        this.waterVisualGroup.remove(existing.group);
+        disposeObject3DTree(existing.group);
+      }
+      const group = buildHoseLine3DGroup(
+        line,
+        (gx) => this.gridToWorldX(gx),
+        (gy) => this.gridToWorldZ(gy),
+        idx,
+      );
+      this.waterVisualGroup.add(group);
+      this.hoseLineVisuals.set(line.id, { sig, group });
+    });
+
+    // 3. Incrementally sync thick blue supply lines (hydrant -> ABT truck)
+    const activeSupplyIds = new Set<string>();
+    for (const h of state.waterSystem.hydrants) {
+      if (!h.connected || !h.supplyingTruck || !h.operational) continue;
+      const path = computeHosePath(
+        state,
+        h.pos,
+        state.waterSystem.truckPos,
+        WATER_CONFIG.supplyLineMaxLengthCells,
+      );
+      if (!path) continue;
+      activeSupplyIds.add(h.id);
+      const sig = path.map((p) => `${p.x},${p.y}`).join(';');
+      const existing = this.supplyLineVisuals.get(h.id);
+      if (existing && existing.sig === sig) continue;
+
+      if (existing) {
+        this.waterVisualGroup.remove(existing.group);
+        disposeObject3DTree(existing.group);
+      }
+      const group = buildTruckSupplyLine3DGroup(
+        path,
+        (gx) => this.gridToWorldX(gx),
+        (gy) => this.gridToWorldZ(gy),
+      );
+      this.waterVisualGroup.add(group);
+      this.supplyLineVisuals.set(h.id, { sig, group });
+    }
+
+    for (const [id, entry] of this.supplyLineVisuals.entries()) {
+      if (!activeSupplyIds.has(id)) {
+        this.waterVisualGroup.remove(entry.group);
+        disposeObject3DTree(entry.group);
+        this.supplyLineVisuals.delete(id);
+      }
+    }
+  }
+
   private rebuildMissionScene(state: TacticalGameState): void {
+    // Dispose dynamic hose geometries before clearing missionGroup
+    for (const entry of this.hoseLineVisuals.values()) {
+      disposeObject3DTree(entry.group);
+    }
+    for (const entry of this.supplyLineVisuals.values()) {
+      disposeObject3DTree(entry.group);
+    }
+    this.hoseLineVisuals.clear();
+    this.supplyLineVisuals.clear();
+    this.hydrantVisuals.clear();
+
     // Cleanly remove previous mission children from missionGroup
     while (this.missionGroup.children.length > 0) {
       const child = this.missionGroup.children.pop()!;
       this.missionGroup.remove(child);
     }
+    this.waterVisualGroup = new THREE.Group();
     this.tileVisuals = [];
     this.edgeVisuals.clear();
     this.ffVisuals.clear();
@@ -979,6 +1196,8 @@ export class TacticalScene3D {
     this.applyScenarioLighting(state);
     this.missionGroup.add(buildScenarioEnvironment(state, this.textures));
     this.buildGridAndHouse(state);
+    this.missionGroup.add(this.waterVisualGroup);
+    this.buildHydrants(state);
     this.buildFirefightersAndPois(state);
   }
 
@@ -993,15 +1212,29 @@ export class TacticalScene3D {
       this.rebuildMissionScene(nextState);
     }
 
+    // Update ABT truck smooth target Z & incremental water/hydrant/hose visuals
+    if (this.fireTruck) {
+      this.truckTargetZ = this.gridToWorldZ(nextState.waterSystem.truckPos.y);
+      this.fireTruck.group.position.x = this.gridToWorldX(nextState.waterSystem.truckPos.x);
+    }
+    this.syncWaterVisuals(nextState);
+
     // Precompute reachable tiles / valid targets ONLY on logical state update
     this.reachableTiles.clear();
     this.validTargets = [];
     const selectedFf = nextState.firefighters.find((f) => f.id === nextState.selectedFirefighterId);
-    if (!isTitleShowcase && nextState.phase === 'playing' && selectedFf && selectedFf.status !== 'incapacitated') {
-      if (nextState.activeMode === 'move') {
-        this.reachableTiles = computeReachableTiles(nextState, selectedFf);
-      } else {
-        this.validTargets = getValidTargetsForMode(nextState, selectedFf, nextState.activeMode);
+    if (!isTitleShowcase && nextState.phase === 'playing') {
+      if (nextState.activeMode === 'truck_pos') {
+        const refFf = selectedFf ?? nextState.firefighters[0];
+        if (refFf) {
+          this.validTargets = getValidTargetsForMode(nextState, refFf, 'truck_pos');
+        }
+      } else if (selectedFf && selectedFf.status !== 'incapacitated') {
+        if (nextState.activeMode === 'move') {
+          this.reachableTiles = computeReachableTiles(nextState, selectedFf);
+        } else {
+          this.validTargets = getValidTargetsForMode(nextState, selectedFf, nextState.activeMode);
+        }
       }
     }
 
@@ -1156,7 +1389,7 @@ export class TacticalScene3D {
       fv.targetX = nx;
       fv.targetZ = nz;
       fv.selectionRing.visible = !isTitleShowcase && ff.id === nextState.selectedFirefighterId;
-      fv.carryIndicator.visible = ff.carryingId !== null;
+      fv.carryIndicator.visible = ff.carryingId !== null || Boolean(ff.escortingVictimId);
 
       // Sync physical 3D carried victim model mounted on firefighter's shoulders
       const desiredCarriedId = ff.carryingKind === 'victim' ? ff.carryingId : null;
@@ -1176,7 +1409,7 @@ export class TacticalScene3D {
       fv.bodyGroup.position.y = ff.status === 'incapacitated' ? 0.16 : 0;
     }
 
-    // Update POIs / Articulated Victims (pose + condition state)
+    // Update POIs / Articulated Victims (pose, smooth position target & triage/behavior ring)
     for (const poi of nextState.pois) {
       const pv = this.poiVisuals.get(poi.id);
       if (!pv) continue;
@@ -1184,7 +1417,8 @@ export class TacticalScene3D {
       pv.root.visible = visible;
       if (!visible) continue;
 
-      pv.root.position.set(this.gridToWorldX(poi.pos.x), 0, this.gridToWorldZ(poi.pos.y));
+      pv.targetX = this.gridToWorldX(poi.pos.x);
+      pv.targetZ = this.gridToWorldZ(poi.pos.y);
 
       if (poi.revealed) {
         pv.unknownBeacon.visible = false;
@@ -1194,7 +1428,19 @@ export class TacticalScene3D {
         if (poi.kind === 'victim') {
           updateVictimConditionVisuals(pv.articulatedVictim, poi);
           const rMat = pv.statusRing.material as THREE.MeshBasicMaterial;
-          rMat.color.setHex(poi.stabilized ? 0x4ade80 : poi.health <= 40 ? 0xef4444 : 0xfbbf24);
+          if (poi.escortedBy) {
+            rMat.color.setHex(0x38bdf8);
+          } else if (poi.triageEvaluated && poi.triagePriority) {
+            rMat.color.setHex(
+              poi.triagePriority === 'imediata'
+                ? 0xef4444
+                : poi.triagePriority === 'urgente'
+                  ? 0xf59e0b
+                  : 0x22c55e,
+            );
+          } else {
+            rMat.color.setHex(poi.stabilized ? 0x4ade80 : 0xfbbf24);
+          }
         }
       } else if (poi.thermalIdentified) {
         pv.unknownBeacon.visible = false;
@@ -1233,14 +1479,41 @@ export class TacticalScene3D {
 
     let mesh: THREE.Object3D;
     if (fx.kind === 'water') {
-      // Pressurized 3D Water Jet Stream cylinder from firefighter to flame!
-      const dist = Math.max(0.3, from.distanceTo(to));
-      const geo = new THREE.CylinderGeometry(0.05, 0.11, dist, 8);
-      geo.rotateX(Math.PI / 2);
-      const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
-      mesh = new THREE.Mesh(geo, mat);
-      mesh.position.copy(from).lerp(to, 0.5);
-      mesh.lookAt(to);
+      // Pressurized 3D Water Jet Stream with bright white core + impact mist cone!
+      const jetGroup = new THREE.Group();
+      const dist = Math.max(0.35, from.distanceTo(to));
+      const outerGeo = new THREE.CylinderGeometry(0.045, 0.13, dist, 10);
+      outerGeo.rotateX(Math.PI / 2);
+      const outerMesh = new THREE.Mesh(
+        outerGeo,
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78 }),
+      );
+      jetGroup.add(outerMesh);
+
+      const coreGeo = new THREE.CylinderGeometry(0.022, 0.055, dist * 0.96, 8);
+      coreGeo.rotateX(Math.PI / 2);
+      const coreMesh = new THREE.Mesh(
+        coreGeo,
+        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.92 }),
+      );
+      jetGroup.add(coreMesh);
+
+      const mistGeo = new THREE.SphereGeometry(0.28, 10, 8);
+      const mistMesh = new THREE.Mesh(
+        mistGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xbae6fd,
+          transparent: true,
+          opacity: 0.52,
+          depthWrite: false,
+        }),
+      );
+      mistMesh.position.set(0, 0, dist * 0.48);
+      jetGroup.add(mistMesh);
+
+      jetGroup.position.copy(from).lerp(to, 0.5);
+      jetGroup.lookAt(to);
+      mesh = jetGroup;
     } else if (fx.kind === 'thermal') {
       const geo = new THREE.RingGeometry(0.3, 0.45, 32);
       geo.rotateX(-Math.PI / 2);
@@ -1627,18 +1900,33 @@ export class TacticalScene3D {
       }
     }
 
-    // ABT-04 alternating red/blue strobe beacons
+    // ABT-04 alternating red/blue strobe beacons & smooth road repositioning
     if (this.fireTruck) {
       const phase = Math.sin(t * 9) > 0;
       (this.fireTruck.beaconRed.material as THREE.MeshStandardMaterial).emissiveIntensity = phase ? 2.4 : 0.2;
       (this.fireTruck.beaconBlue.material as THREE.MeshStandardMaterial).emissiveIntensity = phase ? 0.2 : 2.4;
+      const dzTruck = this.truckTargetZ - this.fireTruck.group.position.z;
+      if (Math.abs(dzTruck) > 0.005) {
+        this.fireTruck.group.position.z += dzTruck * (1 - Math.exp(-9 * dt));
+      }
     }
 
-    // POI gentle bobbing & articulated victim animation (conscious waving vs unconscious stillness)
+    // Subtle pulse on connected hydrants actively supplying the ABT truck
+    for (const hv of this.hydrantVisuals.values()) {
+      if (hv.supplyRing.visible) {
+        const sp = 1 + 0.08 * Math.sin(t * 4.8);
+        hv.supplyRing.scale.set(sp, sp, 1);
+      }
+    }
+
+    // POI gentle bobbing, smooth movement interpolation & articulated victim behavioral animation
     let poiIdx = 0;
     for (const pv of this.poiVisuals.values()) {
       poiIdx += 1;
       if (!pv.root.visible) continue;
+      pv.worldX += (pv.targetX - pv.worldX) * moveAlpha;
+      pv.worldZ += (pv.targetZ - pv.worldZ) * moveAlpha;
+      pv.root.position.set(pv.worldX, 0, pv.worldZ);
       if (pv.unknownBeacon.visible) {
         pv.unknownBeacon.position.y = Math.sin(t * 3.2) * 0.06;
       }
@@ -1659,6 +1947,7 @@ export class TacticalScene3D {
       const progress = (now - fx.startedAt) / fx.durationMs;
       if (progress >= 1) {
         this.fxGroup.remove(fx.mesh);
+        disposeObject3DTree(fx.mesh);
         this.activeFxVisuals.splice(i, 1);
         continue;
       }
@@ -1670,8 +1959,14 @@ export class TacticalScene3D {
         const sc = 1 + progress * 1.8;
         fx.mesh.scale.set(sc, sc, 1);
       }
-      const m = (fx.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
-      if (m) m.opacity = alpha * 0.9;
+      fx.mesh.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          const mat = child.material as THREE.MeshBasicMaterial | undefined;
+          if (mat && mat.transparent) {
+            mat.opacity = alpha * 0.85;
+          }
+        }
+      });
     }
 
     // 5. Update Turn Evolution Event Callouts

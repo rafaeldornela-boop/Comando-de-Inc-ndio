@@ -79,6 +79,9 @@ export function isSafeZoneTile(state: TacticalGameState, pos: GridPos): boolean 
 }
 
 export function isResupplyTile(state: TacticalGameState, pos: GridPos): boolean {
+  if (state.waterSystem?.truckPos && manhattan(pos, state.waterSystem.truckPos) <= 2 && pos.x <= 1) {
+    return true;
+  }
   return state.mission.resupplyTiles.some((t) => posEqual(t, pos));
 }
 
@@ -114,16 +117,23 @@ export function getStepApCost(
   let cost = 1;
 
   if (isCarrying) {
-    // Paramedic specialty or fast_extract/aph_rapid_evac perks move efficiently while carrying
+    const carriedVictim =
+      ff.carryingKind === 'victim'
+        ? state.pois.find((p) => p.id === ff.carryingId)
+        : undefined;
+    // Paramedic specialty, fast_extract/aph_rapid_evac perks, or APH transport preparation move efficiently
     cost =
       ff.specialty === 'paramedic' ||
       ff.perks?.includes('fast_extract') ||
-      ff.perks?.includes('aph_rapid_evac')
+      ff.perks?.includes('aph_rapid_evac') ||
+      Boolean(carriedVictim?.transportPrepared)
         ? 1
         : 2;
     // Cannot climb through windows while carrying a victim
     if (edge?.kind === 'window') return null;
   } else if (edge?.kind === 'window') {
+    // Cannot pull an escorted civilian through a window
+    if (ff.escortingVictimId) return null;
     cost = 2;
   }
 

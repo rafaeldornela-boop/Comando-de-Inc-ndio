@@ -1,4 +1,5 @@
 import React from 'react';
+import { MISSIONS } from '../game/missions';
 import { SavedRecord } from '../game/storage';
 import { MissionConfig } from '../game/types';
 
@@ -94,7 +95,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <div>
                 <div className="text-slate-400">Ocorrências</div>
                 <div className="font-mono-tabular text-sm font-semibold text-sky-400 mt-0.5">
-                  3 Cenários
+                  {MISSIONS.length} Cenários
                 </div>
               </div>
               <div>

@@ -26,7 +26,33 @@ import {
   SKILL_CATALOG,
 } from '../game/classes';
 import { MISSIONS } from '../game/missions';
-import { CommandGrade, FirefighterClassId, FirefighterPerkId } from '../game/types';
+import { CommandGrade, FirefighterClassId, FirefighterPerkId, ScenarioType } from '../game/types';
+import imgResidencia from '../assets/images/mission_residencia_almeida_1796935555919.jpg';
+import imgPadaria from '../assets/images/mission_padaria_central_1796935556700.jpg';
+import imgDeposito from '../assets/images/mission_deposito_vertice_1796935557898.jpg';
+import imgCondominio from '../assets/images/mission_condominio_acacias_1796935559084.jpg';
+import imgPosto from '../assets/images/mission_posto_horizonte_1796935560002.jpg';
+import imgSitio from '../assets/images/mission_sitio_boa_vista_1796935560761.jpg';
+
+const MISSION_ILLUSTRATIONS: Record<string, string> = {
+  residencia_almeida: imgResidencia,
+  padaria_central: imgPadaria,
+  deposito_vertice: imgDeposito,
+  condominio_acacias: imgCondominio,
+  posto_horizonte: imgPosto,
+  sitio_boa_vista: imgSitio,
+};
+
+const SCENARIO_TYPE_LABELS: Record<ScenarioType, string> = {
+  residencia: 'Residencial',
+  comercial: 'Comercial',
+  industrial: 'Industrial',
+  apartamento: 'Edifício Residencial',
+  posto: 'Posto de Combustíveis',
+  rural: 'Incêndio Rural',
+  galpao: 'Galpão',
+  gas: 'Vazamento de Gás',
+};
 
 interface StationScreenProps {
   campaign: CampaignState;
@@ -162,27 +188,36 @@ export const StationScreen: React.FC<StationScreenProps> = ({
       </header>
 
       {/* Main Split Workspace */}
-      <div className="flex-1 min-h-0 overflow-y-auto tactical-scroll px-4 sm:px-6 lg:px-8 py-5">
-        <div className="max-w-[1440px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden tactical-scroll px-4 sm:px-6 lg:px-8 py-5">
+        <div className="max-w-[1440px] mx-auto lg:h-full grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* LEFT: Quadro de Ocorrências (Despacho) */}
-          <section className="lg:col-span-5 flex flex-col gap-4" aria-label="Quadro de ocorrências">
-            <div className="flex items-baseline justify-between gap-2 border-b border-slate-800 pb-2">
+          <section
+            className="lg:col-span-5 lg:h-full lg:overflow-y-auto tactical-scroll lg:pr-2 flex flex-col gap-4"
+            aria-label="Quadro de ocorrências"
+          >
+            <div className="flex items-baseline justify-between gap-2 border-b border-slate-800 pb-2 shrink-0">
               <div>
                 <h2 className="font-display text-xl font-bold tracking-wide text-slate-100 flex items-center gap-2">
                   <Flame className="w-4 h-4 text-[#E5482E]" />
                   <span>QUADRO DE OCORRÊNCIAS ATIVAS</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Cada chamado possui cenário 3D, riscos próprios e informações preliminares.
+                  Cada chamado possui cenário 3D próprio, riscos operacionais e fontes de água específicas.
                 </p>
               </div>
-              <span className="font-mono-tabular text-xs text-slate-400">
-                {MISSIONS.length} ocorrências
+              <span
+                data-testid="mission-progress-count"
+                className="font-mono-tabular text-xs text-slate-300 shrink-0"
+              >
+                {Object.keys(campaign.completedMissions).filter((id) =>
+                  MISSIONS.some((m) => m.config.id === id),
+                ).length}
+                /{MISSIONS.length} concluídas
               </span>
             </div>
 
             {hasUnfilledKia && (
-              <div className="px-3.5 py-2.5 rounded-md bg-red-950/60 border border-red-600/70 text-xs text-red-200 flex items-center gap-2">
+              <div className="px-3.5 py-2.5 rounded-md bg-red-950/60 border border-red-600/70 text-xs text-red-200 flex items-center gap-2 shrink-0">
                 <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
                 <span>
                   Há baixa definitiva na guarnição. Recrute um substituto no painel ao lado antes de despachar a viatura.
@@ -190,104 +225,139 @@ export const StationScreen: React.FC<StationScreenProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col gap-3.5">
+            <div className="flex flex-col gap-3.5 pb-4">
               {MISSIONS.map((blueprint) => {
                 const { config } = blueprint;
                 const hist = campaign.completedMissions[config.id];
                 const isSelected = config.id === activeMissionId;
                 const victimCount = blueprint.createPois().filter((p) => p.kind === 'victim').length;
+                const hydrantCount = config.hydrants?.length ?? 0;
+                const bannerImg = MISSION_ILLUSTRATIONS[config.id];
+                const scenarioLabel = SCENARIO_TYPE_LABELS[config.scenarioType] ?? config.scenarioType;
 
                 return (
                   <article
                     key={config.id}
-                    className={`rounded-lg border p-4 transition-colors ${
+                    data-testid={`mission-card-${config.id}`}
+                    className={`rounded-lg border overflow-hidden transition-colors ${
                       isSelected
                         ? 'bg-[#141D29] border-slate-500/90'
                         : 'bg-[#111822] border-slate-800 hover:border-slate-600'
                     }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="font-mono-tabular text-[11px] font-bold text-amber-400">
+                    {/* Scenario Visual Banner */}
+                    <div className="relative h-28 w-full bg-[#0D131C] overflow-hidden border-b border-slate-800/80">
+                      {bannerImg && (
+                        <img
+                          src={bannerImg}
+                          alt={`Cenário ${config.title}`}
+                          className="w-full h-full object-cover object-center opacity-85"
+                        />
+                      )}
+                      <div
+                        className="absolute inset-0 bg-gradient-to-t from-[#111822] via-[#111822]/45 to-black/35"
+                        aria-hidden="true"
+                      />
+
+                      <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-tabular text-[11px] font-extrabold px-2 py-0.5 rounded bg-[#0B1016]/85 border border-amber-500/50 text-amber-300">
                             {config.occurrenceCode ?? 'OC'}
                           </span>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#0B1016]/80 border border-slate-700/80 text-slate-200">
+                            {scenarioLabel}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
                           {config.difficulty && (
                             <span
-                              className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded border backdrop-blur-none bg-[#0B1016]/85 ${
                                 DIFFICULTY_STYLE[config.difficulty] ?? 'border-slate-700 text-slate-300'
                               }`}
                             >
                               {config.difficulty}
                             </span>
                           )}
-                          <span className="text-[11px] text-slate-400 font-mono-tabular">
-                            {victimCount} vítimas estimadas
-                          </span>
+                          {hist ? (
+                            <span
+                              className={`font-mono-tabular text-[11px] font-extrabold px-2 py-0.5 rounded border bg-[#0B1016]/90 ${GRADE_STYLE[hist.bestGrade]}`}
+                            >
+                              Nota {hist.bestGrade} · {hist.bestScore}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#0B1016]/80 border border-slate-700/80 text-slate-400">
+                              Pendente
+                            </span>
+                          )}
                         </div>
-                        <h3 className="font-display text-2xl font-bold tracking-tight text-slate-100 leading-tight">
+                      </div>
+
+                      <div className="absolute bottom-2 left-3 right-3">
+                        <h3 className="font-display text-2xl font-extrabold tracking-tight text-slate-50 leading-none drop-shadow">
                           {config.title}
                         </h3>
-                        <p className="text-xs text-slate-400 mt-0.5">{config.subtitle}</p>
+                        <p className="text-xs text-slate-300 mt-0.5 truncate">{config.subtitle}</p>
                       </div>
-
-                      {hist && (
-                        <div
-                          className={`px-2.5 py-1 rounded border text-right ${GRADE_STYLE[hist.bestGrade]}`}
-                        >
-                          <div className="font-mono-tabular text-xs font-extrabold leading-none">
-                            Nota {hist.bestGrade}
-                          </div>
-                          <div className="font-mono-tabular text-[10px] opacity-85 mt-0.5">
-                            {hist.bestScore} pts
-                          </div>
-                        </div>
-                      )}
                     </div>
 
-                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-3">
-                      {config.briefing}
-                    </p>
-
-                    {config.knownRisks && config.knownRisks.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 mb-3">
-                        {config.knownRisks.map((risk) => (
-                          <span
-                            key={risk}
-                            className="text-[11px] px-2 py-0.5 rounded bg-[#192331] border border-slate-700/80 text-slate-300"
-                          >
-                            {risk}
-                          </span>
-                        ))}
+                    <div className="p-3.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular text-slate-400 mb-2">
+                        <span>{victimCount} vítimas estimadas</span>
+                        <span>·</span>
+                        <span>
+                          {hydrantCount} {hydrantCount === 1 ? 'fonte hídrica' : 'fontes hídricas'}
+                        </span>
+                        <span>·</span>
+                        <span className={config.hasNeighborExposure ? 'text-amber-300/90' : 'text-slate-400'}>
+                          {config.hasNeighborExposure ? 'Entorno exposto' : 'Perímetro isolado'}
+                        </span>
                       </div>
-                    )}
 
-                    {config.uncertaintyHint && (
-                      <div className="text-xs text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-3 py-2 mb-3.5 flex items-start gap-2">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-                        <span>{config.uncertaintyHint}</span>
+                      <p className="text-xs text-slate-300 leading-relaxed mb-2.5">
+                        {config.briefing}
+                      </p>
+
+                      {config.knownRisks && config.knownRisks.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mb-2.5">
+                          {config.knownRisks.map((risk) => (
+                            <span
+                              key={risk}
+                              className="text-[11px] px-2 py-0.5 rounded bg-[#192331] border border-slate-700/80 text-slate-300"
+                            >
+                              {risk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {config.uncertaintyHint && (
+                        <div className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-2.5 py-1.5 mb-3 flex items-start gap-2">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                          <span>{config.uncertaintyHint}</span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+                        <span className="text-[11px] text-slate-400">
+                          {hist
+                            ? `Concluída (${hist.runs} ${hist.runs === 1 ? 'operação' : 'operações'})`
+                            : 'Chamado aguardando despacho'}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`dispatch-${config.id}`}
+                          disabled={hasUnfilledKia}
+                          onClick={() => onDispatchMission(config.id)}
+                          className={`px-4 py-1.5 rounded-md font-display text-base font-bold tracking-wide transition-colors whitespace-nowrap ${
+                            hasUnfilledKia
+                              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                              : 'bg-[#E5482E] hover:bg-[#DC3A20] text-white cursor-pointer'
+                          }`}
+                        >
+                          Despachar Guarnição
+                        </button>
                       </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
-                      <span className="text-xs text-slate-400">
-                        {config.hasNeighborExposure
-                          ? 'Imóvel vizinho contíguo sob risco'
-                          : 'Perímetro isolado na quadra'}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid={`dispatch-${config.id}`}
-                        disabled={hasUnfilledKia}
-                        onClick={() => onDispatchMission(config.id)}
-                        className={`px-4 py-2 rounded-md font-display text-base font-bold tracking-wide transition-colors whitespace-nowrap ${
-                          hasUnfilledKia
-                            ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                            : 'bg-[#E5482E] hover:bg-[#DC3A20] text-white cursor-pointer'
-                        }`}
-                      >
-                        Despachar Guarnição
-                      </button>
                     </div>
                   </article>
                 );
@@ -296,7 +366,10 @@ export const StationScreen: React.FC<StationScreenProps> = ({
           </section>
 
           {/* RIGHT: Guarnição + Classe & Árvore de Habilidades + Diário */}
-          <section className="lg:col-span-7 flex flex-col gap-4" aria-label="Guarnição da estação">
+          <section
+            className="lg:col-span-7 lg:h-full lg:overflow-y-auto tactical-scroll lg:pr-1 flex flex-col gap-4 pb-4"
+            aria-label="Guarnição da estação"
+          >
             <div className="flex items-baseline justify-between gap-2 border-b border-slate-800 pb-2">
               <div>
                 <h2 className="font-display text-xl font-bold tracking-wide text-slate-100 flex items-center gap-2">
@@ -311,6 +384,54 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                 {campaign.trainingUsedThisCycle ? 'Treino usado hoje' : '1 treino disponível'}
               </span>
             </div>
+
+            {campaign.humanMetrics && (
+              <div
+                data-testid="station-human-metrics"
+                className="grid grid-cols-2 sm:grid-cols-5 gap-2 px-3 py-2 rounded-lg bg-[#101722] border border-slate-800 text-[11px]"
+              >
+                <div>
+                  <div className="text-slate-400">Vítimas Salvas</div>
+                  <div className="font-mono-tabular font-bold text-emerald-300">
+                    {campaign.humanMetrics.victimsRescued}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Estabilizadas</div>
+                  <div className="font-mono-tabular font-bold text-sky-300">
+                    {campaign.humanMetrics.victimsStabilized}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Encaminhadas</div>
+                  <div className="font-mono-tabular font-bold text-cyan-300">
+                    {campaign.humanMetrics.victimsReferredForCare}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Vítimas Perdidas</div>
+                  <div
+                    className={`font-mono-tabular font-bold ${
+                      campaign.humanMetrics.victimsLost > 0 ? 'text-red-400' : 'text-slate-200'
+                    }`}
+                  >
+                    {campaign.humanMetrics.victimsLost}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Em Tratamento</div>
+                  <div
+                    className={`font-mono-tabular font-bold ${
+                      campaign.roster.some((m) => m.injuryMissionsRemaining > 0 && !m.kia)
+                        ? 'text-amber-300'
+                        : 'text-slate-200'
+                    }`}
+                  >
+                    {campaign.roster.filter((m) => m.injuryMissionsRemaining > 0 && !m.kia).length}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 2x2 Selectable Roster Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

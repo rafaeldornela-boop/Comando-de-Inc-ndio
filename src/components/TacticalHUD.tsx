@@ -4,10 +4,12 @@ import {
   AlertTriangle,
   Axe,
   DoorOpen,
+  Droplets,
   Eye,
   Flame,
   HeartPulse,
   Info,
+  Link2,
   Pause,
   Radio,
   RefreshCw,
@@ -15,6 +17,8 @@ import {
   Scan,
   Shield,
   ShieldAlert,
+  Truck,
+  Unlink2,
   UserPlus,
   Users,
   Volume2,
@@ -30,8 +34,44 @@ import {
   countActiveGas,
   getVictimStats,
 } from '../game/engine';
-import { getRoomById, isResupplyTile, posEqual } from '../game/map';
-import { ActionMode, TacticalGameState } from '../game/types';
+import {
+  computeFirefighterOperationalCondition,
+  deriveVictimClinicalCondition,
+  FF_CONDITION_LABEL,
+  getFirefighterExposureSummary,
+  getFirefighterInjurySummary,
+  getScbaStatusLevel,
+  getVictimCareNeeds,
+  getVictimMobilityLabel,
+  getVictimMobilityMode,
+  SCBA_STATUS_LABEL,
+  TRIAGE_PRIORITY_SHORT,
+  VICTIM_BEHAVIOR_LABEL,
+  VICTIM_CLINICAL_LABEL,
+} from '../game/humanFactors';
+import { getRoomById, isResupplyTile, manhattan, posEqual } from '../game/map';
+import {
+  ActionMode,
+  FirefighterOperationalCondition,
+  TacticalGameState,
+  TriagePriority,
+  VictimClinicalCondition,
+} from '../game/types';
+import {
+  canHydrantSupplyTruck,
+  getFirefighterHoseLine,
+  getHoseLineLength,
+  getHoseLinesCrossingTile,
+  getHydrantAt,
+  getSourceFlowCapacity,
+  getSourceLabel,
+  getSourceRemainingFlow,
+  getTruckWaterPct,
+  isTruckAnchorTile,
+  TRUCK_SOURCE_ID,
+  validateHoseWaterDelivery,
+  WATER_CONFIG,
+} from '../game/water';
 
 interface TacticalHUDProps {
   state: TacticalGameState;
@@ -42,6 +82,8 @@ interface TacticalHUDProps {
   onSelectFirefighter: (id: string) => void;
   onSelectMode: (mode: ActionMode) => void;
   onResupply: () => void;
+  onRefillTruck: () => void;
+  onDisconnectHose: () => void;
   onToggleScba: () => void;
   onToggleSquad: () => void;
   onCallReinforcement: () => void;
@@ -67,12 +109,34 @@ const FIRE_LABEL = ['Sem chamas', 'Foco inicial (Nv.1)', 'Chamas ativas (Nv.2)',
 const SMOKE_LABEL = ['Ar limpo', 'Fumaça leve', 'Fumaça densa', 'Fumaça crítica'];
 const GAS_LABEL = ['Sem gás', 'Vazamento leve', 'Gás explosivo!'];
 
+const CLINICAL_COLOR_CLASS: Record<VictimClinicalCondition, string> = {
+  estavel: 'text-emerald-300',
+  atencao: 'text-amber-300',
+  grave: 'text-orange-400',
+  critico: 'text-red-400',
+};
+
+const TRIAGE_BADGE_CLASS: Record<TriagePriority, string> = {
+  imediata: 'border-red-500/80 bg-red-500/15 text-red-300',
+  urgente: 'border-amber-500/80 bg-amber-500/15 text-amber-200',
+  estavel: 'border-emerald-500/80 bg-emerald-500/15 text-emerald-300',
+};
+
+const FF_COND_BADGE_CLASS: Record<FirefighterOperationalCondition, string> = {
+  normal: 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300',
+  cansado: 'border-amber-500/60 bg-amber-500/15 text-amber-200',
+  exposto: 'border-orange-500/70 bg-orange-500/15 text-orange-200',
+  ferido: 'border-red-500/70 bg-red-500/15 text-red-200',
+  incapacitado: 'border-red-600 bg-red-950/80 text-red-200',
+};
+
 export const TacticalTopBar: React.FC<{
   state: TacticalGameState;
   muted: boolean;
   isTurnAnimating: boolean;
   showLogDrawer: boolean;
   onCallReinforcement: () => void;
+  onTogglePositionTruck: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
@@ -84,6 +148,7 @@ export const TacticalTopBar: React.FC<{
   isTurnAnimating,
   showLogDrawer,
   onCallReinforcement,
+  onTogglePositionTruck,
   onToggleMute,
   onTogglePause,
   onRestart,
@@ -95,6 +160,9 @@ export const TacticalTopBar: React.FC<{
   const activeEmbers = countActiveEmbers(state);
   const activeGas = countActiveGas(state);
   const integrityPct = Math.round((state.structuralIntegrity / state.maxStructuralIntegrity) * 100);
+  const waterPct = getTruckWaterPct(state.waterSystem);
+  const connectedHydrants = state.waterSystem.hydrants.filter((h) => h.connected);
+  const supplyingHydrant = connectedHydrants.find((h) => h.supplyingTruck);
   const canCallReinforcement =
     !state.reinforcementCalled && state.turn >= 2 && !isTurnAnimating;
 
@@ -143,10 +211,14 @@ export const TacticalTopBar: React.FC<{
           <>
             <span aria-hidden="true" className="text-slate-700 hidden sm:inline">·</span>
             <div className="hidden sm:flex items-center gap-1 whitespace-nowrap">
-              <span className="text-slate-400">Gás</span>
+              <span className="text-slate-400">
+                {state.mission.scenarioType === 'posto' ? 'Combustível' : 'Gás'}
+              </span>
               <span
                 data-testid="gas-counter"
-                className="font-mono-tabular font-bold text-emerald-400"
+                className={`font-mono-tabular font-bold ${
+                  state.mission.scenarioType === 'posto' ? 'text-amber-400' : 'text-emerald-400'
+                }`}
               >
                 {activeGas}
               </span>
@@ -166,6 +238,46 @@ export const TacticalTopBar: React.FC<{
           </span>
         </div>
 
+        <span aria-hidden="true" className="text-slate-700">·</span>
+
+        <div
+          className="flex items-center gap-1 whitespace-nowrap"
+          title={`Reservatório da Viatura ABT-04: ${state.waterSystem.truckWaterLiters}/${state.waterSystem.truckMaxWaterLiters} L (${waterPct}%) · Bomba ${state.waterSystem.truckFlowRateLpm} L/min`}
+        >
+          <Droplets
+            className={`w-3.5 h-3.5 shrink-0 ${
+              state.waterSystem.truckWaterLiters === 0
+                ? 'text-red-400'
+                : waterPct <= 35
+                  ? 'text-amber-300'
+                  : 'text-sky-400'
+            }`}
+          />
+          <span className="text-slate-400 hidden md:inline">ABT</span>
+          <span
+            data-testid="water-counter"
+            className={`font-mono-tabular font-bold ${
+              state.waterSystem.truckWaterLiters === 0
+                ? 'text-red-400'
+                : waterPct <= 35
+                  ? 'text-amber-300'
+                  : 'text-sky-300'
+            }`}
+          >
+            {state.waterSystem.truckWaterLiters}L ({waterPct}%)
+          </span>
+          {connectedHydrants.length > 0 && (
+            <span
+              data-testid="hydrant-status-indicator"
+              className={`hidden xl:inline font-mono-tabular text-[11px] font-semibold ${
+                supplyingHydrant ? 'text-emerald-300' : 'text-cyan-300'
+              }`}
+            >
+              · {supplyingHydrant ? 'Adutora ABT' : `Hidrante (${connectedHydrants.length})`}
+            </span>
+          )}
+        </div>
+
         {state.neighborDamaged && (
           <span className="hidden lg:inline font-mono-tabular text-xs font-bold text-orange-400 whitespace-nowrap">
             · Vizinho atingido!
@@ -175,6 +287,26 @@ export const TacticalTopBar: React.FC<{
 
       {/* Right: Tactical Support & Utility Controls */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="position-truck-btn"
+          disabled={isTurnAnimating}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onTogglePositionTruck();
+          }}
+          title="Posicionar Viatura ABT-04 na via [K] (0 PA)"
+          className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+            state.activeMode === 'truck_pos'
+              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+              : 'bg-[#18202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
+          }`}
+        >
+          <Truck className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Posicionar ABT</span>
+        </button>
+
         {!state.reinforcementCalled && (
           <button
             type="button"
@@ -290,6 +422,7 @@ export const TacticalOverlays: React.FC<{
   onToggleLogDrawer: () => void;
   onCloseInspector: () => void;
   onDismissFieldAlert: () => void;
+  onSelectMode: (mode: ActionMode) => void;
 }> = ({
   state,
   isTurnAnimating,
@@ -297,6 +430,7 @@ export const TacticalOverlays: React.FC<{
   onToggleLogDrawer,
   onCloseInspector,
   onDismissFieldAlert,
+  onSelectMode,
 }) => {
   const inspectedTileObj = state.inspectedTile
     ? state.tiles[state.inspectedTile.y][state.inspectedTile.x]
@@ -308,11 +442,20 @@ export const TacticalOverlays: React.FC<{
   const inspectedFf = state.inspectedTile
     ? state.firefighters.find((f) => posEqual(f.pos, state.inspectedTile!))
     : undefined;
+  const inspectedHydrant = state.inspectedTile
+    ? getHydrantAt(state, state.inspectedTile)
+    : undefined;
+  const inspectedIsTruck = state.inspectedTile
+    ? isTruckAnchorTile(state, state.inspectedTile)
+    : false;
+  const inspectedHoseLines = state.inspectedTile
+    ? getHoseLinesCrossingTile(state, state.inspectedTile)
+    : [];
 
   return (
     <div className="absolute inset-0 z-10 pointer-events-none p-3 sm:p-4 flex flex-col justify-between">
       <div className="flex items-start justify-between gap-3">
-        <div className="flex flex-col gap-2 max-w-md pointer-events-auto">
+        <div className="flex flex-col gap-2 max-w-md pointer-events-auto mt-11">
           {isTurnAnimating && (
             <div className="bg-[#121821]/95 border border-amber-500/75 rounded-md px-4 py-1.5 text-xs sm:text-sm font-semibold text-amber-200 shadow-lg">
               Evolução ambiental — fogo, fumaça, gás e estrutura em progresso...
@@ -393,9 +536,15 @@ export const TacticalOverlays: React.FC<{
                   </div>
                   {(inspectedTileObj.gas ?? 0) > 0 && (
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Gás</span>
+                      <span className="text-slate-400">
+                        {inspectedTileObj.gasSourceKind === 'fuel' ? 'Combustível' : 'Gás'}
+                      </span>
                       <span className="text-emerald-400 font-semibold">
-                        {GAS_LABEL[inspectedTileObj.gas ?? 0]}
+                        {inspectedTileObj.gasSourceKind === 'fuel'
+                          ? (inspectedTileObj.gas ?? 0) >= 2
+                            ? 'Vazamento crítico (ignição!)'
+                            : 'Derramamento / vapor'
+                          : GAS_LABEL[inspectedTileObj.gas ?? 0]}
                       </span>
                     </div>
                   )}
@@ -409,7 +558,9 @@ export const TacticalOverlays: React.FC<{
                   )}
                   {inspectedTileObj.gasValve && (
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Registro de Gás</span>
+                      <span className="text-slate-400">
+                        {inspectedTileObj.gasSourceKind === 'fuel' ? 'Válvula de Combustível' : 'Registro de Gás'}
+                      </span>
                       <span className={inspectedTileObj.gasValveClosed ? 'text-emerald-400' : 'text-emerald-300 font-semibold'}>
                         {inspectedTileObj.gasValveClosed ? 'Fechado' : 'Aberto (use Isolar)'}
                       </span>
@@ -444,36 +595,263 @@ export const TacticalOverlays: React.FC<{
               )}
 
               {inspectedPoi && (
-                <div className="mt-2 pt-2 border-t border-slate-800">
-                  <div className="font-semibold text-amber-300">
-                    {inspectedPoi.revealed
-                      ? inspectedPoi.name
-                      : inspectedPoi.thermalIdentified
-                        ? 'Sinal térmico de vítima'
-                        : 'Ponto suspeito (?)'}
+                <div
+                  data-testid="victim-inspector-card"
+                  className="mt-2 pt-2 border-t border-slate-800 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold text-amber-300 leading-tight">
+                      {inspectedPoi.revealed
+                        ? inspectedPoi.name
+                        : inspectedPoi.thermalIdentified
+                          ? 'Sinal térmico de vítima'
+                          : 'Ponto suspeito (?)'}
+                    </div>
+                    {inspectedPoi.revealed &&
+                      inspectedPoi.kind === 'victim' &&
+                      inspectedPoi.triageEvaluated &&
+                      inspectedPoi.triagePriority && (
+                        <span
+                          data-testid="victim-triage-badge"
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
+                            TRIAGE_BADGE_CLASS[inspectedPoi.triagePriority]
+                          }`}
+                        >
+                          {TRIAGE_PRIORITY_SHORT[inspectedPoi.triagePriority]}
+                        </span>
+                      )}
                   </div>
-                  <p className="text-slate-400 mt-0.5 leading-snug">
-                    {inspectedPoi.revealed
-                      ? `${inspectedPoi.description} Vitalidade: ${inspectedPoi.health}%${inspectedPoi.stabilized ? ' (Estabilizada)' : ''}.`
-                      : 'Envie um bombeiro próximo para investigar.'}
-                  </p>
+
+                  {!inspectedPoi.revealed ? (
+                    <p className="text-slate-400 leading-snug">
+                      Aproxime um bombeiro e use Buscar [I] para avaliar estado e necessidade de atendimento.
+                    </p>
+                  ) : inspectedPoi.kind === 'false_alarm' ? (
+                    <p className="text-slate-400 leading-snug">{inspectedPoi.description}</p>
+                  ) : (
+                    (() => {
+                      const clinical =
+                        inspectedPoi.clinicalCondition ?? deriveVictimClinicalCondition(inspectedPoi);
+                      const behavior = inspectedPoi.behaviorState
+                        ? VICTIM_BEHAVIOR_LABEL[inspectedPoi.behaviorState]
+                        : 'Observada';
+                      const mobilityLabel = getVictimMobilityLabel(inspectedPoi);
+                      const mobilityMode = getVictimMobilityMode(inspectedPoi);
+                      const careNeeds = getVictimCareNeeds(inspectedPoi);
+                      return (
+                        <>
+                          <div className="space-y-1 text-[11px]">
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-400">Comportamento</span>
+                              <span
+                                data-testid="victim-behavior-label"
+                                className="text-slate-100 font-medium text-right"
+                              >
+                                {behavior}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-400">Condição aparente</span>
+                              <span
+                                data-testid="victim-clinical-label"
+                                className={`font-semibold text-right ${CLINICAL_COLOR_CLASS[clinical]}`}
+                              >
+                                {VICTIM_CLINICAL_LABEL[clinical]}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-400">Mobilidade</span>
+                              <span className="text-slate-200 text-right leading-snug">
+                                {mobilityLabel}
+                              </span>
+                            </div>
+                            {!inspectedPoi.triageEvaluated && (
+                              <div className="text-[11px] text-amber-300/90">
+                                Triagem APH pendente — avalie para classificar prioridade.
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="pt-1 border-t border-slate-800/80">
+                            <div className="text-[10px] uppercase tracking-wide text-slate-400 mb-1">
+                              Necessidades observadas
+                            </div>
+                            <ul className="space-y-0.5 text-[11px] text-slate-300">
+                              {careNeeds.slice(0, 3).map((need, idx) => (
+                                <li key={idx}>• {need}</li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {mobilityMode === 'trapped' && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectMode('breach')}
+                                className="px-2 py-1 rounded border border-orange-500/70 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Desencarcerar [B]
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onSelectMode('first_aid')}
+                              className="px-2 py-1 rounded border border-emerald-500/70 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer"
+                            >
+                              {inspectedPoi.triageEvaluated ? 'APH [F]' : 'Triagem / APH [F]'}
+                            </button>
+                            {mobilityMode !== 'trapped' && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectMode('carry')}
+                                className="px-2 py-1 rounded border border-amber-500/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 text-[11px] font-semibold cursor-pointer"
+                              >
+                                {mobilityMode === 'must_carry' ? 'Carregar [C]' : 'Conduzir [C]'}
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()
+                  )}
                 </div>
               )}
 
-              {inspectedFf && (
-                <div className="mt-2 pt-2 border-t border-slate-800">
-                  <div className="font-semibold text-slate-100">
-                    {inspectedFf.name} · Eq. {inspectedFf.squad === 'bravo' ? 'Bravo' : 'Alfa'}
+              {inspectedHydrant && (
+                <div className="mt-2 pt-2 border-t border-slate-800 space-y-1">
+                  <div className="font-semibold text-cyan-300 flex items-center justify-between">
+                    <span>{inspectedHydrant.name}</span>
+                    <span className="font-mono-tabular text-[11px]">
+                      {inspectedHydrant.flowRateLpm} L/min
+                    </span>
                   </div>
-                  <div className="text-slate-400">
-                    {inspectedFf.specialtyLabel}
-                    {inspectedFf.archetype ? ` · ${inspectedFf.archetype}` : ''}
+                  <div className="text-slate-300">
+                    Estado:{' '}
+                    <span
+                      className={
+                        inspectedHydrant.connected ? 'text-emerald-300 font-semibold' : 'text-amber-300'
+                      }
+                    >
+                      {inspectedHydrant.connected
+                        ? inspectedHydrant.supplyingTruck
+                          ? 'Conectado · Adutora na ABT'
+                          : 'Conectado (fluxo contínuo)'
+                        : 'Fechado (aproxime-se e use Linha [H])'}
+                    </span>
                   </div>
-                  <div className="font-mono-tabular text-[11px] text-slate-300 mt-1">
-                    HP {inspectedFf.health}% · Ar {inspectedFf.air}% · Calor {inspectedFf.heat}%
+                  {inspectedHydrant.connected && (
+                    <div className="font-mono-tabular text-[11px] text-slate-400">
+                      Vazão restante no turno:{' '}
+                      {getSourceRemainingFlow(state, 'hydrant', inspectedHydrant.id)}/
+                      {inspectedHydrant.flowRateLpm} L/min
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {inspectedIsTruck && (
+                <div className="mt-2 pt-2 border-t border-slate-800 space-y-1">
+                  <div className="font-semibold text-sky-300 flex items-center justify-between">
+                    <span>Viatura ABT-04 (Bomba)</span>
+                    <span className="font-mono-tabular text-[11px]">
+                      {getTruckWaterPct(state.waterSystem)}%
+                    </span>
+                  </div>
+                  <div className="font-mono-tabular text-[11px] text-slate-300">
+                    Reservatório: {state.waterSystem.truckWaterLiters}/
+                    {state.waterSystem.truckMaxWaterLiters} L
+                  </div>
+                  <div className="font-mono-tabular text-[11px] text-slate-400">
+                    Vazão restante no turno:{' '}
+                    {getSourceRemainingFlow(state, 'truck', TRUCK_SOURCE_ID)}/
+                    {state.waterSystem.truckFlowRateLpm} L/min
                   </div>
                 </div>
               )}
+
+              {inspectedHoseLines.length > 0 && (
+                <div className="mt-2 pt-2 border-t border-slate-800 space-y-1">
+                  <div className="font-semibold text-amber-300">Linha de Mangueira</div>
+                  {inspectedHoseLines.map((line) => {
+                    const owner = state.firefighters.find((f) => f.id === line.firefighterId);
+                    const len = getHoseLineLength(line);
+                    const src = getSourceLabel(state, line.sourceKind, line.sourceId);
+                    const statusLabel =
+                      line.status === 'connected'
+                        ? 'Pressurizada'
+                        : line.status === 'no_water'
+                          ? 'Sem água'
+                          : line.status === 'damaged'
+                            ? 'Danificada'
+                            : 'Desconectada';
+                    return (
+                      <div key={line.id} className="text-[11px] text-slate-300 leading-snug">
+                        <div>
+                          <strong>{owner?.callsign ?? 'Bombeiro'}</strong> · Origem: {src} ·{' '}
+                          <span className="font-mono-tabular">
+                            {len}/{line.maxLength} cél.
+                          </span>
+                        </div>
+                        <div
+                          className={
+                            line.status === 'connected' ? 'text-emerald-300' : 'text-red-300 font-medium'
+                          }
+                        >
+                          {statusLabel}
+                          {line.statusReason ? ` — ${line.statusReason}` : ''}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {inspectedFf && (() => {
+                const ffCond =
+                  inspectedFf.operationalCondition ??
+                  computeFirefighterOperationalCondition(inspectedFf);
+                const ffScba = inspectedFf.equipment.find((e) => e.kind === 'scba');
+                const ffScbaLevel = getScbaStatusLevel(inspectedFf);
+                return (
+                  <div className="mt-2 pt-2 border-t border-slate-800 space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100">
+                        {inspectedFf.name} · Eq. {inspectedFf.squad === 'bravo' ? 'Bravo' : 'Alfa'}
+                      </span>
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${FF_COND_BADGE_CLASS[ffCond]}`}
+                      >
+                        {FF_CONDITION_LABEL[ffCond]}
+                      </span>
+                    </div>
+                    <div className="text-slate-400">{inspectedFf.specialtyLabel}</div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">Exposição</span>
+                      <span className="text-slate-200 text-right">
+                        {getFirefighterExposureSummary(inspectedFf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">EPR</span>
+                      <span className="text-slate-200">
+                        {ffScba && ffScba.active !== false
+                          ? `Ativo · ${SCBA_STATUS_LABEL[ffScbaLevel]}`
+                          : `Inativo · ${SCBA_STATUS_LABEL[ffScbaLevel]}`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">Ferimentos</span>
+                      <span className="text-slate-200">{getFirefighterInjurySummary(inspectedFf)}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">Capacidade</span>
+                      <span className="font-mono-tabular text-slate-100">
+                        {inspectedFf.ap}/{inspectedFf.maxAp} PA
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </aside>
           )}
 
@@ -529,6 +907,10 @@ export const TacticalOverlays: React.FC<{
           <span className="w-2.5 h-0.5 bg-emerald-400 inline-block" aria-hidden="true" />
           Gás
         </span>
+        <span className="flex items-center gap-1.5">
+          <span className="w-2.5 h-0.5 bg-cyan-400 inline-block" aria-hidden="true" />
+          Hidrante/Linha
+        </span>
       </div>
     </div>
   );
@@ -543,6 +925,8 @@ export const TacticalBottomDock: React.FC<
     | 'onSelectFirefighter'
     | 'onSelectMode'
     | 'onResupply'
+    | 'onRefillTruck'
+    | 'onDisconnectHose'
     | 'onToggleScba'
     | 'onToggleSquad'
     | 'onEndTurn'
@@ -554,6 +938,8 @@ export const TacticalBottomDock: React.FC<
   onSelectFirefighter,
   onSelectMode,
   onResupply,
+  onRefillTruck,
+  onDisconnectHose,
   onToggleScba,
   onToggleSquad,
   onEndTurn,
@@ -574,13 +960,58 @@ export const TacticalBottomDock: React.FC<
   const hasHose = selectedFf.equipment.some((e) => e.kind === 'hose');
   const hasExtinguisherItem = Boolean(extinguisher);
   const hasThermalItem = Boolean(thermal);
-  const canProtect = hasEquipment(selectedFf, 'hose') || hasEquipment(selectedFf, 'extinguisher');
+
+  const activeHoseLine = getFirefighterHoseLine(state, selectedFf.id);
+  const hoseAttackCheck = hasHose
+    ? validateHoseWaterDelivery(
+        state,
+        selectedFf.id,
+        WATER_CONFIG.hoseAttackWaterLiters,
+        WATER_CONFIG.hoseAttackFlowDemandLpm,
+      )
+    : null;
+  const hoseProtectCheck = hasHose
+    ? validateHoseWaterDelivery(
+        state,
+        selectedFf.id,
+        WATER_CONFIG.hoseProtectWaterLiters,
+        WATER_CONFIG.hoseProtectFlowDemandLpm,
+      )
+    : null;
+
+  const nearAnyHydrant = state.waterSystem.hydrants.some(
+    (h) => h.operational && manhattan(selectedFf.pos, h.pos) <= 2,
+  );
+  const canRefillTruckHere =
+    selectedFf.status !== 'incapacitated' &&
+    selectedFf.ap >= 1 &&
+    state.waterSystem.hydrants.some(
+      (h) =>
+        h.operational &&
+        h.connected &&
+        canHydrantSupplyTruck(state, h) &&
+        (manhattan(selectedFf.pos, h.pos) <= 1 || isResupplyTile(state, selectedFf.pos)) &&
+        (!h.supplyingTruck ||
+          state.waterSystem.truckWaterLiters < state.waterSystem.truckMaxWaterLiters),
+    );
+
+  const canProtect = Boolean(hoseProtectCheck?.ok) || hasEquipment(selectedFf, 'extinguisher');
   const breachCost = getBreachCost(selectedFf);
   const carryFast =
     selectedFf.specialty === 'paramedic' ||
     Boolean(selectedFf.perks?.includes('fast_extract')) ||
     Boolean(selectedFf.perks?.includes('aph_rapid_evac'));
   const squadIsBravo = selectedFf.squad === 'bravo';
+
+  const hoseLineLength = activeHoseLine ? getHoseLineLength(activeHoseLine) : 0;
+  const hoseLineFlowCap = activeHoseLine
+    ? getSourceFlowCapacity(state, activeHoseLine.sourceKind, activeHoseLine.sourceId)
+    : 0;
+  const hoseLineSourceShort = activeHoseLine
+    ? activeHoseLine.sourceKind === 'truck'
+      ? 'ABT'
+      : 'Hidrante'
+    : '';
 
   const allActionButtons: Array<{
     mode: ActionMode;
@@ -591,6 +1022,7 @@ export const TacticalBottomDock: React.FC<
     visible: boolean;
     icon: React.ReactNode;
     accentClass: string;
+    titleOverride?: string;
   }> = [
     {
       mode: 'move',
@@ -603,14 +1035,38 @@ export const TacticalBottomDock: React.FC<
       accentClass: 'border-sky-400 bg-sky-500/20 text-sky-100',
     },
     {
+      mode: 'hose_line',
+      label:
+        activeHoseLine && activeHoseLine.status !== 'connected'
+          ? 'Reconectar'
+          : hasHose
+            ? 'Linha'
+            : 'Hidrante',
+      keyHint: 'H',
+      costLabel: '1 PA',
+      disabled: selectedFf.status === 'incapacitated' || selectedFf.ap < 1,
+      visible: hasHose || nearAnyHydrant,
+      icon: <Link2 className="w-3.5 h-3.5" />,
+      accentClass: 'border-cyan-400 bg-cyan-500/25 text-cyan-100',
+      titleOverride: 'Conectar hidrante ou estender linha de mangueira a partir da ABT/Hidrante [H] (1 PA)',
+    },
+    {
       mode: 'hose',
       label: 'Mangueira',
       keyHint: 'W',
       costLabel: '1 PA',
-      disabled: selectedFf.status === 'incapacitated' || selectedFf.ap < 1 || !hasEquipment(selectedFf, 'hose'),
+      disabled:
+        selectedFf.status === 'incapacitated' ||
+        selectedFf.ap < 1 ||
+        !hasEquipment(selectedFf, 'hose') ||
+        !hoseAttackCheck?.ok,
       visible: hasHose,
       icon: <Flame className="w-3.5 h-3.5" />,
       accentClass: 'border-sky-400 bg-sky-500/20 text-sky-100',
+      titleOverride:
+        hoseAttackCheck && !hoseAttackCheck.ok
+          ? hoseAttackCheck.reason
+          : `Combater incêndio com mangueira (-${WATER_CONFIG.hoseAttackWaterLiters} L · 1 PA) [W]`,
     },
     {
       mode: 'extinguisher',
@@ -631,6 +1087,10 @@ export const TacticalBottomDock: React.FC<
       visible: hasHose || hasExtinguisherItem,
       icon: <Shield className="w-3.5 h-3.5" />,
       accentClass: 'border-sky-300 bg-sky-500/25 text-sky-100',
+      titleOverride:
+        !canProtect && hoseProtectCheck && !hoseProtectCheck.ok
+          ? hoseProtectCheck.reason
+          : `Estabelecer linha de contenção úmida (-${WATER_CONFIG.hoseProtectWaterLiters} L se mangueira · 1 PA) [Z]`,
     },
     {
       mode: 'isolate',
@@ -694,13 +1154,22 @@ export const TacticalBottomDock: React.FC<
     },
     {
       mode: 'carry',
-      label: selectedFf.carryingId ? 'Soltar' : 'Carregar',
+      label: selectedFf.carryingId
+        ? 'Soltar'
+        : selectedFf.escortingVictimId
+          ? 'Concluir'
+          : 'Evacuar',
       keyHint: 'C',
       costLabel: '1 PA',
       disabled: selectedFf.status === 'incapacitated' || selectedFf.ap < 1,
       visible: true,
       icon: <ShieldAlert className="w-3.5 h-3.5" />,
       accentClass: 'border-yellow-400 bg-yellow-500/20 text-yellow-100',
+      titleOverride: selectedFf.carryingId
+        ? 'Pousar/entregar vítima transportada [C] (1 PA)'
+        : selectedFf.escortingVictimId
+          ? 'Concluir ou interromper acompanhamento de vítima [C] (1 PA)'
+          : 'Conduzir vítima consciente a pé ou carregar vítima incapacitada [C] (1 PA)',
     },
     {
       mode: 'trade',
@@ -738,40 +1207,93 @@ export const TacticalBottomDock: React.FC<
           <span>
             <strong className="text-slate-200">{selectedFf.name}</strong>
             <span className="text-sky-300/90"> · {selectedFf.specialtyLabel}</span>
-            {selectedFf.level ? ` · Nv.${selectedFf.level}` : ''}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono-tabular">
-            HP {selectedFf.health}% · Ar {selectedFf.air}% · Calor {selectedFf.heat}%
-          </span>
+          {(() => {
+            const cond =
+              selectedFf.operationalCondition ?? computeFirefighterOperationalCondition(selectedFf);
+            const exposureText = getFirefighterExposureSummary(selectedFf);
+            const scbaLevel = getScbaStatusLevel(selectedFf);
+            return (
+              <>
+                <span
+                  data-testid="selected-ff-condition"
+                  className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${FF_COND_BADGE_CLASS[cond]}`}
+                >
+                  {FF_CONDITION_LABEL[cond]}
+                </span>
+                {exposureText !== 'Sem exposição ativa' && (
+                  <span className="text-[11px] text-amber-300/95">{exposureText}</span>
+                )}
+                {selectedFf.escortingVictimId && (
+                  <span className="text-[11px] font-semibold text-sky-300">· Conduzindo</span>
+                )}
+                {selectedFf.carryingId && (
+                  <span className="text-[11px] font-semibold text-amber-300">· Carregando</span>
+                )}
+                {(hasHose || activeHoseLine) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      data-testid="selected-hose-status"
+                      className={`font-mono-tabular font-semibold ${
+                        activeHoseLine?.status === 'connected'
+                          ? activeHoseLine.sourceKind === 'hydrant'
+                            ? 'text-cyan-300'
+                            : 'text-amber-300'
+                          : activeHoseLine
+                            ? 'text-red-400'
+                            : 'text-amber-400/90'
+                      }`}
+                    >
+                      {activeHoseLine
+                        ? activeHoseLine.status === 'connected'
+                          ? `Linha ${hoseLineSourceShort} ${hoseLineLength}/${activeHoseLine.maxLength} cél. · ${hoseLineFlowCap} L/m`
+                          : activeHoseLine.status === 'no_water'
+                            ? 'Linha: Sem água'
+                            : activeHoseLine.status === 'damaged'
+                              ? 'Linha: Danificada'
+                              : 'Linha: Desconectada'
+                        : 'Sem linha [H]'}
+                    </span>
+                  </>
+                )}
 
-          <button
-            type="button"
-            data-testid="toggle-squad-btn"
-            onClick={onToggleSquad}
-            title="Alternar agrupamento tático (0 PA)"
-            className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
-              squadIsBravo
-                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                : 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-            }`}
-          >
-            Eq. {squadIsBravo ? 'BRAVO' : 'ALFA'}
-          </button>
+                <button
+                  type="button"
+                  data-testid="toggle-squad-btn"
+                  onClick={onToggleSquad}
+                  title="Alternar agrupamento tático (0 PA)"
+                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
+                    squadIsBravo
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                      : 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                  }`}
+                >
+                  Eq. {squadIsBravo ? 'BRAVO' : 'ALFA'}
+                </button>
 
-          {scba && (
-            <button
-              type="button"
-              onClick={onToggleScba}
-              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
-                scba.active !== false
-                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                  : 'border-slate-600 bg-slate-800 text-slate-400'
-              }`}
-            >
-              EPR: {scba.active !== false ? 'Ativo' : 'Off'}
-            </button>
-          )}
+                {scba && (
+                  <button
+                    type="button"
+                    data-testid="selected-scba-btn"
+                    onClick={onToggleScba}
+                    title={`Proteção respiratória (EPR) — reserva ${SCBA_STATUS_LABEL[scbaLevel]} (${selectedFf.air}%). Clique para alternar.`}
+                    className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                      scba.active !== false
+                        ? scbaLevel === 'esgotado' || scbaLevel === 'critico'
+                          ? 'border-red-500/80 bg-red-500/15 text-red-300'
+                          : scbaLevel === 'atencao'
+                            ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
+                            : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-600 bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    EPR: {scba.active !== false ? SCBA_STATUS_LABEL[scbaLevel] : 'Off'}
+                  </button>
+                )}
+              </>
+            );
+          })()}
         </div>
       </div>
 
@@ -780,7 +1302,7 @@ export const TacticalBottomDock: React.FC<
         {/* 4 or 5 Individual Firefighter Slots */}
         <div
           className={`grid gap-1 sm:gap-1.5 shrink-0 ${
-            unitCount >= 5 ? 'grid-cols-5 xl:w-[500px]' : 'grid-cols-4 xl:w-[404px]'
+            unitCount >= 5 ? 'grid-cols-5 xl:w-[468px]' : 'grid-cols-4 xl:w-[376px]'
           }`}
           role="group"
           aria-label="Guarnição de bombeiros"
@@ -790,6 +1312,15 @@ export const TacticalBottomDock: React.FC<
             const isDown = ff.status === 'incapacitated';
             const firstName = ff.name.split(' ')[1] ?? ff.name;
             const squadChar = ff.squad === 'bravo' ? 'B' : 'A';
+            const ffCond = ff.operationalCondition ?? computeFirefighterOperationalCondition(ff);
+            const scbaShortMap: Record<ReturnType<typeof getScbaStatusLevel>, string> = {
+              cheio: 'Cheio',
+              adequado: 'Adeq',
+              atencao: 'Baixo',
+              critico: 'Crít',
+              esgotado: 'Zero',
+            };
+            const scbaShort = scbaShortMap[getScbaStatusLevel(ff)];
             return (
               <button
                 key={ff.id}
@@ -797,7 +1328,7 @@ export const TacticalBottomDock: React.FC<
                 data-testid={`unit-${ff.id}`}
                 onClick={() => onSelectFirefighter(ff.id)}
                 aria-pressed={isSelected}
-                aria-label={`Selecionar ${ff.name}, ${ff.ap} de ${ff.maxAp} pontos de ação, saúde ${ff.health}%`}
+                aria-label={`Selecionar ${ff.name}, ${ff.ap} de ${ff.maxAp} pontos de ação, condição ${FF_CONDITION_LABEL[ffCond]}`}
                 className={`text-left px-1.5 sm:px-2 py-1.5 rounded-md border transition-colors cursor-pointer min-h-[44px] min-w-0 overflow-hidden ${
                   isSelected
                     ? 'bg-[#1B2432] border-slate-300/85 text-white'
@@ -836,7 +1367,19 @@ export const TacticalBottomDock: React.FC<
                     ))}
                   </div>
                   <span className="font-mono-tabular text-[9px] sm:text-[10px] text-slate-400 truncate">
-                    {ff.carryingId ? 'VÍT' : unitCount >= 5 ? `${ff.air}%` : `${squadChar}·${ff.air}%`}
+                    {ff.carryingId
+                      ? 'CARG'
+                      : ff.escortingVictimId
+                        ? 'COND'
+                        : ffCond === 'ferido'
+                          ? 'FER'
+                          : ffCond === 'exposto'
+                            ? 'EXP'
+                            : ffCond === 'cansado'
+                              ? 'CAN'
+                              : unitCount >= 5
+                                ? scbaShort
+                                : `${squadChar}·${scbaShort}`}
                   </span>
                 </div>
               </button>
@@ -845,7 +1388,26 @@ export const TacticalBottomDock: React.FC<
         </div>
 
         {/* Context-Filtered Actions Bar */}
-        <div className="flex-1 flex items-center gap-1.5 overflow-x-auto tactical-scroll">
+        <div className="flex-1 flex items-center gap-1 overflow-x-auto tactical-scroll">
+          {canRefillTruckHere && (
+            <button
+              type="button"
+              data-testid="refill-truck-btn"
+              disabled={isTurnAnimating}
+              onClick={onRefillTruck}
+              title="Puxar linha adutora do hidrante conectado para abastecer a Viatura ABT-04 (+600 L e reabastecimento contínuo)"
+              className="flex flex-col items-start justify-center px-2 py-1.5 rounded-md border border-cyan-400/85 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-1 text-xs font-semibold leading-none">
+                <Droplets className="w-3.5 h-3.5" />
+                <span>Abast. ABT</span>
+              </span>
+              <span className="font-mono-tabular text-[10px] opacity-80 mt-1 leading-none">
+                Adutora · 1 PA
+              </span>
+            </button>
+          )}
+
           {actionButtons.map((btn) => {
             const active = state.activeMode === btn.mode && !btn.disabled;
             return (
@@ -856,8 +1418,8 @@ export const TacticalBottomDock: React.FC<
                 disabled={btn.disabled || isTurnAnimating}
                 onClick={() => onSelectMode(btn.mode)}
                 aria-pressed={active}
-                title={`${btn.label} [${btn.keyHint}] (${btn.costLabel})`}
-                className={`flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border min-h-[44px] whitespace-nowrap shrink-0 transition-colors ${
+                title={btn.titleOverride ?? `${btn.label} [${btn.keyHint}] (${btn.costLabel})`}
+                className={`flex flex-col items-start justify-center px-2 py-1.5 rounded-md border min-h-[44px] whitespace-nowrap shrink-0 transition-colors ${
                   btn.disabled || isTurnAnimating
                     ? 'bg-[#121820] border-slate-800/80 text-slate-600 cursor-not-allowed'
                     : active
@@ -865,7 +1427,7 @@ export const TacticalBottomDock: React.FC<
                       : 'bg-[#17202B] border-slate-700/80 text-slate-200 hover:border-slate-500 cursor-pointer'
                 }`}
               >
-                <span className="flex items-center gap-1.5 text-xs font-semibold leading-none">
+                <span className="flex items-center gap-1 text-xs font-semibold leading-none">
                   {btn.icon}
                   <span>{btn.label}</span>
                 </span>
@@ -875,6 +1437,25 @@ export const TacticalBottomDock: React.FC<
               </button>
             );
           })}
+
+          {activeHoseLine && (
+            <button
+              type="button"
+              data-testid="disconnect-hose-btn"
+              disabled={isTurnAnimating}
+              onClick={onDisconnectHose}
+              title="Soltar linha de mangueira atual para avançar livremente (0 PA)"
+              className="flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border border-slate-600/80 bg-[#17202B] text-slate-300 hover:border-amber-400 hover:text-amber-200 min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-1 text-xs font-semibold leading-none">
+                <Unlink2 className="w-3.5 h-3.5" />
+                <span>Soltar Linha</span>
+              </span>
+              <span className="font-mono-tabular text-[10px] opacity-75 mt-1 leading-none">
+                0 PA
+              </span>
+            </button>
+          )}
 
           {canResupplyHere && (
             <button

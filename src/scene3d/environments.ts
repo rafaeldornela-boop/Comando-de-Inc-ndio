@@ -60,6 +60,60 @@ export function getScenarioVisualConfig(scenarioType: ScenarioType): ScenarioVis
         exteriorFloorHex: 0x2a313b, // Concrete industrial yard
         doorHex: 0x475569,
       };
+    case 'apartamento':
+      return {
+        backgroundHex: 0x0e1522,
+        fogHex: 0x0e1522,
+        fogDensity: 0.02,
+        hemiSkyHex: 0xa5b4fc,
+        hemiGroundHex: 0x2b303a,
+        hemiIntensity: 0.9,
+        keyColorHex: 0xfef0d6,
+        keyIntensity: 1.48,
+        rimColorHex: 0x60a5fa,
+        rimIntensity: 0.56,
+        extWallHex: 0xa69f92, // Warm urban concrete/sandstone condo facade
+        intWallHex: 0xcbd2d9,
+        wallCapHex: 0x232d3b,
+        exteriorFloorHex: 0x374151, // Condo paved alameda
+        doorHex: 0x854d27,
+      };
+    case 'posto':
+      return {
+        backgroundHex: 0x0b121b,
+        fogHex: 0x0b121b,
+        fogDensity: 0.019,
+        hemiSkyHex: 0xbae6fd,
+        hemiGroundHex: 0x262c36,
+        hemiIntensity: 0.96,
+        keyColorHex: 0xf0f9ff, // Crisp bright forecourt canopy LED ambiance
+        keyIntensity: 1.58,
+        rimColorHex: 0x38bdf8,
+        rimIntensity: 0.62,
+        extWallHex: 0xd1d5db, // Clean white/grey service station masonry
+        intWallHex: 0xe2e8f0,
+        wallCapHex: 0x1d4ed8, // Petrol blue architectural accent cap
+        exteriorFloorHex: 0x262d38, // Highway asphalt edge
+        doorHex: 0x0369a1,
+      };
+    case 'rural':
+      return {
+        backgroundHex: 0x1e1815,
+        fogHex: 0x211915,
+        fogDensity: 0.017, // Open countryside dusk haze
+        hemiSkyHex: 0xfdba74, // Warm golden-hour / wildfire dusk sky bounce
+        hemiGroundHex: 0x3d3321,
+        hemiIntensity: 0.94,
+        keyColorHex: 0xffe4b8,
+        keyIntensity: 1.54,
+        rimColorHex: 0xfb923c,
+        rimIntensity: 0.54,
+        extWallHex: 0xb98d68, // Rustic adobe / stucco farmhouse & barn siding
+        intWallHex: 0xd6c3ab,
+        wallCapHex: 0x4a2e1d,
+        exteriorFloorHex: 0x484a27, // Dry olive pasture edge
+        doorHex: 0x7c3f1d,
+      };
     case 'residencia':
     default:
       return {
@@ -124,11 +178,11 @@ function createSignboardTexture(
   ctx.font = '800 48px "Barlow Condensed", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(title, 256, 50);
+  ctx.fillText(title, 256, 50, 472);
 
   ctx.fillStyle = borderHex;
   ctx.font = '600 24px "Barlow Condensed", sans-serif';
-  ctx.fillText(subtitle, 256, 94);
+  ctx.fillText(subtitle, 256, 94, 472);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -235,6 +289,12 @@ export function buildScenarioEnvironment(
     buildResidentialWorld(envGroup, gridW, gridH, textures);
   } else if (scenario === 'comercial') {
     buildCommercialWorld(envGroup, gridW, gridH, textures);
+  } else if (scenario === 'apartamento') {
+    buildApartmentWorld(envGroup, gridW, gridH, textures);
+  } else if (scenario === 'posto') {
+    buildGasStationWorld(envGroup, gridW, gridH, textures);
+  } else if (scenario === 'rural') {
+    buildRuralWorld(envGroup, gridW, gridH, textures);
   } else {
     buildIndustrialWorld(envGroup, gridW, gridH, textures);
   }
@@ -704,4 +764,462 @@ function buildIndustrialWorld(
   const tower2 = createStreetlamp(4.4, true);
   tower2.position.set(gridW / 2 + 1.0, -0.12, -4.4);
   g.add(tower2);
+}
+
+// ============================================================================
+// 4. CONDOMÍNIO PARQUE DAS ACÁCIAS — Residential apartment block, courtyard,
+//    neighboring Bloco B tower, resident parking & acacia trees
+// ============================================================================
+function buildApartmentWorld(
+  g: THREE.Group,
+  gridW: number,
+  gridH: number,
+  textures: ProceduralTextureSet,
+): void {
+  const asphaltMat = new THREE.MeshStandardMaterial({
+    map: textures.asphalt,
+    color: 0xcbd5e1,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
+  textures.asphalt.repeat.set(18, 18);
+  const courtyardMat = new THREE.MeshStandardMaterial({
+    map: textures.tileFloor,
+    color: 0x94a3b8,
+    roughness: 0.82,
+    metalness: 0.05,
+  });
+  const grassStripMat = new THREE.MeshStandardMaterial({ color: 0x224a32, roughness: 0.92, metalness: 0.02 });
+  const condoSand = new THREE.MeshStandardMaterial({ color: 0xb6a999, roughness: 0.82, metalness: 0.05 });
+  const condoTrim = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.56, metalness: 0.35 });
+  const balconyGlass = new THREE.MeshStandardMaterial({
+    color: 0xbae6fd,
+    roughness: 0.16,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.45,
+  });
+  const winGlow = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.46,
+    roughness: 0.2,
+  });
+  const winDark = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.25, metalness: 0.4 });
+
+  // Broad urban condo avenue ground
+  const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(82, 82), asphaltMat);
+  outerGround.rotation.x = -Math.PI / 2;
+  outerGround.position.y = -0.14;
+  outerGround.receiveShadow = true;
+  g.add(outerGround);
+
+  // Paved condominium courtyard apron around Bloco A
+  addBox(g, gridW + 3.4, 0.09, gridH + 2.8, courtyardMat, 0.8, -0.1, 0.2, 0, false);
+  // Dark architectural plinth directly beneath tactical tiles
+  addBox(g, gridW + 0.32, 0.09, gridH + 0.32, new THREE.MeshStandardMaterial({ color: 0x263140, roughness: 0.86 }), 0, -0.095, 0, 0, false);
+
+  // Landscaped acacia planter strips along south & north courtyard edges
+  addBox(g, 9.6, 0.16, 1.0, grassStripMat, 1.0, -0.05, gridH / 2 + 1.05, 0, false);
+  addBox(g, 9.6, 0.16, 0.9, grassStripMat, 1.0, -0.05, -gridH / 2 - 1.0, 0, false);
+
+  // Entrance porte-cochere / canopy trim over West Portaria (x=-4.1, z=0.5)
+  addBox(g, 0.9, 0.14, 2.3, condoTrim, -4.35, 1.46, 0.5);
+  addBox(g, 0.08, 1.5, 0.08, condoTrim, -4.72, 0.72, -0.52);
+  addBox(g, 0.08, 1.5, 0.08, condoTrim, -4.72, 0.72, 1.52);
+
+  // Cutaway condo facade fascia & signage along North wall (z = -3.55)
+  addBox(g, 9.2, 0.26, 0.24, condoSand, 0.5, 1.46, -3.56);
+  const condoSignTex = createSignboardTexture(
+    'PARQUE DAS ACÁCIAS',
+    'CONDOMÍNIO RESIDENCIAL · BLOCO A',
+    '#1e293b',
+    '#f59e0b',
+    '#f8fafc',
+  );
+  addBox(g, 5.0, 0.82, 0.16, condoTrim, 0.5, 2.02, -3.56);
+  const condoSignFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.8, 0.72),
+    new THREE.MeshBasicMaterial({ map: condoSignTex, toneMapped: false }),
+  );
+  condoSignFace.position.set(0.5, 2.02, -3.47);
+  g.add(condoSignFace);
+
+  // Exposed Neighboring Multi-Story Apartment Block B (East side — clearly illustrates neighborRisk!)
+  const blockB = new THREE.Group();
+  addBox(blockB, 4.8, 5.2, 7.6, condoSand, 0, 2.6, 0);
+  addBox(blockB, 5.0, 0.24, 7.8, condoTrim, 0, 5.28, 0);
+  // Multi-story balconies & illuminated apartment windows facing west (-X) and south (+Z)
+  for (let floor = 0; floor < 3; floor++) {
+    const fy = 1.0 + floor * 1.55;
+    for (const wz of [-2.0, 0.0, 2.0]) {
+      const lit = (floor + Math.abs(wz)) % 2 === 0;
+      addBox(blockB, 0.08, 0.72, 0.95, lit ? winGlow : winDark, -2.42, fy, wz, 0, false);
+      addBox(blockB, 0.36, 0.08, 1.1, condoTrim, -2.56, fy - 0.38, wz);
+      addBox(blockB, 0.05, 0.32, 1.08, balconyGlass, -2.72, fy - 0.18, wz, 0, false);
+    }
+    addBox(blockB, 1.2, 0.72, 0.08, floor === 1 ? winGlow : winDark, -1.0, fy, 3.82, 0, false);
+    addBox(blockB, 1.2, 0.72, 0.08, floor !== 2 ? winGlow : winDark, 1.0, fy, 3.82, 0, false);
+  }
+  const bSignTex = createSignboardTexture('BLOCO B', 'DIVISA CONTÍGUA', '#1e293b', '#38bdf8', '#f8fafc');
+  const bSignFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.4, 0.56),
+    new THREE.MeshBasicMaterial({ map: bSignTex, toneMapped: false }),
+  );
+  bSignFace.position.set(0, 4.65, 3.84);
+  blockB.add(bSignFace);
+  blockB.position.set(gridW / 2 + 3.1, -0.06, 0.2);
+  g.add(blockB);
+
+  // Rear Condominium Block C across the northern garden lane
+  const blockC = new THREE.Group();
+  addBox(blockC, 9.4, 4.0, 3.6, new THREE.MeshStandardMaterial({ color: 0x8f877b, roughness: 0.85 }), 0, 2.0, 0);
+  addBox(blockC, 9.6, 0.22, 3.8, condoTrim, 0, 4.08, 0);
+  for (const wx of [-3.0, -1.0, 1.0, 3.0]) {
+    addBox(blockC, 1.1, 0.68, 0.08, wx < 0 ? winGlow : winDark, wx, 1.5, 1.82, 0, false);
+    addBox(blockC, 1.1, 0.68, 0.08, wx > 0 ? winGlow : winDark, wx, 3.0, 1.82, 0, false);
+  }
+  blockC.position.set(0.6, -0.1, -9.2);
+  g.add(blockC);
+
+  // Resident parking bays & parked sedans along south & west condo perimeter
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.55 });
+  for (let i = 0; i < 4; i++) {
+    addBox(g, 0.08, 0.01, 2.2, lineMat, -2.2 + i * 2.0, -0.11, gridH / 2 + 3.2, 0, false);
+  }
+  const carColors = [0x3b82f6, 0x64748b, 0x991b1b];
+  carColors.forEach((col, idx) => {
+    const c = createPropModel('parked_car', idx, col);
+    if (c) {
+      c.position.set(-1.2 + idx * 2.0, -0.11, gridH / 2 + 3.2);
+      g.add(c);
+    }
+  });
+
+  // Acacia trees, ornamental planters & condo lampposts
+  const treeSpots: Array<[number, number, number]> = [
+    [-4.2, -5.8, 1.05],
+    [4.4, -5.8, 1.1],
+    [-4.6, 5.7, 0.95],
+    [5.8, 5.7, 1.05],
+  ];
+  for (const [tx, tz, sc] of treeSpots) {
+    const t = createYardTreeModel(sc);
+    t.position.set(tx, -0.1, tz);
+    g.add(t);
+  }
+  for (const sx of [-2.0, 0.2, 2.8, 4.6]) {
+    const sh = createShrub(0.85, sx > 0 ? 0xfbbf24 : 0xf43f5e);
+    sh.position.set(sx, 0.02, gridH / 2 + 1.05);
+    g.add(sh);
+  }
+
+  const lamp1 = createStreetlamp(3.8, true);
+  lamp1.position.set(-gridW / 2 - 0.8, -0.08, 3.6);
+  g.add(lamp1);
+  const lamp2 = createStreetlamp(3.8, false);
+  lamp2.position.set(5.4, -0.08, -gridH / 2 - 1.1);
+  g.add(lamp2);
+}
+
+// ============================================================================
+// 5. POSTO HORIZONTE — Highway service station, cutaway overhead canopy frame,
+//    illuminated fuel price totem, convenience facade & external storage tanks
+// ============================================================================
+function buildGasStationWorld(
+  g: THREE.Group,
+  gridW: number,
+  gridH: number,
+  textures: ProceduralTextureSet,
+): void {
+  const asphaltMat = new THREE.MeshStandardMaterial({
+    map: textures.asphalt,
+    color: 0xbec7d4,
+    roughness: 0.9,
+    metalness: 0.05,
+  });
+  textures.asphalt.repeat.set(18, 18);
+  const forecourtApronMat = new THREE.MeshStandardMaterial({
+    map: textures.forecourtTile,
+    color: 0xb8c4d0,
+    roughness: 0.78,
+    metalness: 0.08,
+  });
+  const canopyBlue = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.38, metalness: 0.45 });
+  const canopyYellow = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.36, metalness: 0.38 });
+  const canopyWhite = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.36, metalness: 0.32 });
+  const steelCol = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.68 });
+  const ledStrip = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false });
+
+  // Expansive highway asphalt ground
+  const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(84, 84), asphaltMat);
+  outerGround.rotation.x = -Math.PI / 2;
+  outerGround.position.y = -0.14;
+  outerGround.receiveShadow = true;
+  g.add(outerGround);
+
+  // Concrete service station apron under and around forecourt
+  addBox(g, gridW + 3.2, 0.08, gridH + 1.8, forecourtApronMat, 0.6, -0.105, 0.0, 0, false);
+  // Base slab under tactical grid
+  addBox(g, gridW + 0.3, 0.09, gridH + 0.3, new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.84 }), 0, -0.095, 0, 0, false);
+
+  // Highway dashed yellow centerline & white edge lane along south (+Z) & west (-X)
+  const yellowLine = new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.72 });
+  const whiteLine = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.6 });
+  addBox(g, 52, 0.012, 0.14, whiteLine, 2, -0.11, gridH / 2 + 1.8, 0, false);
+  for (let i = -4; i <= 7; i++) {
+    addBox(g, 1.3, 0.012, 0.14, yellowLine, i * 2.6, -0.11, gridH / 2 + 3.8, 0, false);
+  }
+  for (let i = -4; i <= 4; i++) {
+    addBox(g, 0.14, 0.012, 1.1, yellowLine, -gridW / 2 - 3.3, -0.11, i * 2.2, 0, false);
+  }
+
+  // CUTAWAY ELEVATED GAS STATION CANOPY FRAME
+  // Perimeter pillars & architectural fascia beam ONLY at the rear/sides of forecourt — open top so isometric camera NEVER clips or occludes gameplay!
+  // Forecourt spans x=2..7 (wx=-3.5..+1.5) and y=4..7 (wz=0..+3.0). Place canopy support pillars cleanly at outer corners!
+  const pillarPositions: Array<[number, number]> = [
+    [-3.7, 0.1],
+    [1.8, 0.1],
+    [-3.7, 3.65],
+    [1.8, 3.65],
+  ];
+  for (const [px, pz] of pillarPositions) {
+    addBox(g, 0.22, 2.55, 0.22, canopyWhite, px, 1.24, pz);
+    addBox(g, 0.26, 0.36, 0.26, canopyYellow, px, 0.18, pz);
+  }
+  // Open-frame perimeter canopy fascia beams (blue/yellow corporate band + under-glow LED trim)
+  addBox(g, 5.9, 0.34, 0.24, canopyBlue, -0.95, 2.52, 0.1);
+  addBox(g, 5.9, 0.08, 0.26, canopyYellow, -0.95, 2.34, 0.1, 0, false);
+  addBox(g, 5.6, 0.05, 0.14, ledStrip, -0.95, 2.28, 0.1, 0, false);
+  // Side perimeter canopy beams (leaving center completely open for clear top-down tactical sightlines!)
+  addBox(g, 0.22, 0.32, 3.7, canopyBlue, -3.7, 2.52, 1.88);
+  addBox(g, 0.22, 0.32, 3.7, canopyBlue, 1.8, 2.52, 1.88);
+  addBox(g, 0.24, 0.08, 3.7, canopyYellow, -3.7, 2.34, 1.88, 0, false);
+  addBox(g, 0.24, 0.08, 3.7, canopyYellow, 1.8, 2.34, 1.88, 0, false);
+
+  // Main "POSTO HORIZONTE" Fascia Signboard above Convenience Store & Oil Bay North Wall (z = -3.55)
+  const postoSignTex = createSignboardTexture(
+    'POSTO HORIZONTE 24H',
+    'COMBUSTÍVEIS · CONVENIÊNCIA · ÓLEO',
+    '#0c4a6e',
+    '#facc15',
+    '#f8fafc',
+  );
+  addBox(g, 5.8, 0.84, 0.18, canopyBlue, 0.5, 2.02, -3.56);
+  const postoSignFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.6, 0.74),
+    new THREE.MeshBasicMaterial({ map: postoSignTex, toneMapped: false }),
+  );
+  postoSignFace.position.set(0.5, 2.02, -3.46);
+  g.add(postoSignFace);
+
+  // Tall Illuminated Highway Fuel Price Totem Pole at Southwest Forecourt Corner (-5.4, +4.9)
+  const totem = new THREE.Group();
+  addBox(totem, 0.24, 4.2, 0.24, steelCol, 0, 2.1, 0);
+  addBox(totem, 1.55, 2.4, 0.28, canopyBlue, 0, 3.1, 0);
+  const priceTex = createSignboardTexture(
+    'HORIZONTE',
+    'GAS 5.89 · ETA 3.99 · DIE 6.19',
+    '#082f49',
+    '#4ade80',
+    '#facc15',
+  );
+  const priceFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.42, 0.9),
+    new THREE.MeshBasicMaterial({ map: priceTex, toneMapped: false }),
+  );
+  priceFace.position.set(0, 3.1, 0.15);
+  totem.add(priceFace);
+  totem.position.set(-4.6, -0.1, gridH / 2 + 1.0);
+  g.add(totem);
+
+  // External Bulk Fuel Tanks & Safety Fence East of Tank Yard
+  const eastTanksX = gridW / 2 + 2.5;
+  addBox(g, 3.4, 0.1, 5.4, new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 }), eastTanksX, -0.08, 1.2, 0, false);
+  for (const tz of [0.0, 2.2]) {
+    const extTank = createPropModel('fuel_tank');
+    if (extTank) {
+      extTank.position.set(eastTanksX, -0.02, tz);
+      extTank.scale.setScalar(1.65);
+      g.add(extTank);
+    }
+  }
+  // Safety yellow bollards guarding tank yard & air/water service column
+  for (const bz of [-1.0, 0.5, 2.0, 3.4]) {
+    const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.7, 8), canopyYellow);
+    bol.position.set(gridW / 2 + 0.7, 0.24, bz);
+    g.add(bol);
+  }
+
+  // Parked highway customer cars outside the tactical perimeter
+  const carA = createPropModel('parked_car', 0, 0xdc2626);
+  if (carA) {
+    carA.position.set(-gridW / 2 - 5.2, -0.11, -1.5);
+    g.add(carA);
+  }
+  const carB = createPropModel('parked_car', 1, 0xe2e8f0);
+  if (carB) {
+    carB.position.set(2.5, -0.11, -gridH / 2 - 2.6);
+    carB.rotation.y = Math.PI / 2;
+    g.add(carB);
+  }
+
+  // Bright forecourt floodlight poles
+  const pole1 = createStreetlamp(4.3, true);
+  pole1.position.set(-gridW / 2 - 0.8, -0.1, -3.8);
+  g.add(pole1);
+  const pole2 = createStreetlamp(4.3, true);
+  pole2.position.set(gridW / 2 + 1.0, -0.1, gridH / 2 + 1.0);
+  g.add(pole2);
+}
+
+// ============================================================================
+// 6. SÍTIO BOA VISTA — Countryside pasture, red dirt farm road, wooden ranch
+//    gate, grazing cows, rustic roofs, elevated rural water tower & groves
+// ============================================================================
+function buildRuralWorld(
+  g: THREE.Group,
+  gridW: number,
+  gridH: number,
+  textures: ProceduralTextureSet,
+): void {
+  const pastureTex = textures.grassDry.clone();
+  pastureTex.repeat.set(12, 12);
+  pastureTex.needsUpdate = true;
+  const pastureMat = new THREE.MeshStandardMaterial({
+    map: pastureTex,
+    color: 0xd9d2a8,
+    roughness: 0.95,
+    metalness: 0.01,
+  });
+  const dirtTex = textures.dirtRoad.clone();
+  dirtTex.repeat.set(2, 14);
+  dirtTex.needsUpdate = true;
+  const dirtMat = new THREE.MeshStandardMaterial({
+    map: dirtTex,
+    color: 0xe6ccb2,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const woodRail = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.88, metalness: 0.02 });
+  const woodPost = new THREE.MeshStandardMaterial({ color: 0x4b2e16, roughness: 0.9, metalness: 0.02 });
+  const roofTerracotta = new THREE.MeshStandardMaterial({ color: 0xa13d24, roughness: 0.8, metalness: 0.05 });
+  const roofZinc = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.56, metalness: 0.45 });
+  const waterTowerBlue = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.42, metalness: 0.22 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.48, metalness: 0.65 });
+
+  // Expansive rural countryside pasture ground fading softly into dusk fog
+  const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(92, 92), pastureMat);
+  outerGround.rotation.x = -Math.PI / 2;
+  outerGround.position.y = -0.14;
+  outerGround.receiveShadow = true;
+  g.add(outerGround);
+
+  // Red dirt countryside access road along the west approach (under & west of ABT) and curving south
+  addBox(g, 5.6, 0.035, 68, dirtMat, -gridW / 2 - 2.3, -0.125, 0, 0, false);
+  addBox(g, 48, 0.035, 4.2, dirtMat, 6, -0.125, gridH / 2 + 2.8, 0, false);
+
+  // Subtle earthy base frame beneath tactical grid (no urban asphalt box!)
+  addBox(g, gridW + 0.3, 0.08, gridH + 0.3, new THREE.MeshStandardMaterial({ color: 0x4b3b28, roughness: 0.94 }), 0, -0.095, 0, 0, false);
+
+  // Rustic Wooden Ranch Archway & Signboard ("SÍTIO BOA VISTA") at southwest entrance
+  const gateZ = gridH / 2 + 0.7;
+  addBox(g, 0.22, 2.3, 0.22, woodPost, -3.5, 1.05, gateZ);
+  addBox(g, 0.22, 2.3, 0.22, woodPost, -0.9, 1.05, gateZ);
+  addBox(g, 3.0, 0.22, 0.22, woodRail, -2.2, 2.15, gateZ);
+  const ranchSignTex = createSignboardTexture(
+    'SÍTIO BOA VISTA',
+    'ESTRADA RURAL · ZONA AGRÍCOLA',
+    '#451a03',
+    '#eab308',
+    '#fef3c7',
+  );
+  const ranchSignFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.6, 0.56),
+    new THREE.MeshBasicMaterial({ map: ranchSignTex, toneMapped: false }),
+  );
+  ranchSignFace.position.set(-2.2, 2.15, gateZ + 0.13);
+  g.add(ranchSignFace);
+
+  // Perimeter split-rail wooden pasture fences around North, South & East ranch borders
+  for (let fx = -4.2; fx <= 5.2; fx += 1.4) {
+    addBox(g, 0.1, 0.72, 0.1, woodPost, fx, 0.24, -gridH / 2 - 0.65);
+    addBox(g, 1.42, 0.07, 0.06, woodRail, fx + 0.7, 0.45, -gridH / 2 - 0.65);
+    addBox(g, 1.42, 0.07, 0.06, woodRail, fx + 0.7, 0.22, -gridH / 2 - 0.65);
+  }
+  for (let fx = 0.2; fx <= 5.2; fx += 1.4) {
+    addBox(g, 0.1, 0.72, 0.1, woodPost, fx, 0.24, gridH / 2 + 0.65);
+    addBox(g, 1.42, 0.07, 0.06, woodRail, fx + 0.7, 0.45, gridH / 2 + 0.65);
+    addBox(g, 1.42, 0.07, 0.06, woodRail, fx + 0.7, 0.22, gridH / 2 + 0.65);
+  }
+
+  // Cutaway pitched farmhouse terracotta eave along the rear east wall of Casa Rural (x=7..10, y=3..5 => wx=+1.5..+4.5, wz=-1.0..+1.0)
+  const houseEave = addBox(g, 0.62, 0.14, 3.2, roofTerracotta, 5.22, 1.38, 0.0);
+  houseEave.rotation.z = -0.34;
+  // Cutaway corrugated zinc eave along the rear east wall of Galpão Agrícola (x=6..10, y=6..7 => wz=+2.0..+3.0)
+  const barnEave = addBox(g, 0.68, 0.12, 2.2, roofZinc, 5.24, 1.42, 2.5);
+  barnEave.rotation.z = -0.28;
+
+  // Elevated Rural Water Tower ("Caixa d'Água") right beside East hydrant (x=11, y=5 => wx=+5.5, wz=+1.0)
+  const towerX = gridW / 2 + 1.4;
+  const towerZ = 1.0;
+  for (const [lx, lz] of [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45]]) {
+    addBox(g, 0.1, 2.2, 0.1, steelMat, towerX + lx, 1.0, towerZ + lz);
+  }
+  addBox(g, 1.25, 0.1, 1.25, steelMat, towerX, 2.12, towerZ);
+  const tankCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.68, 1.12, 14), waterTowerBlue);
+  tankCyl.position.set(towerX, 2.72, towerZ);
+  tankCyl.castShadow = true;
+  g.add(tankCyl);
+  const tankCap = new THREE.Mesh(new THREE.ConeGeometry(0.66, 0.28, 14), waterTowerBlue);
+  tankCap.position.set(towerX, 3.42, towerZ);
+  g.add(tankCap);
+
+  // Decorative grazing cows safely outside the active wildfire zone (paddock to the north-west & south-east)
+  const cowSpots: Array<[number, number, number, number]> = [
+    [-2.5, -6.5, 0.8, 0x3b2718],
+    [0.2, -7.2, -1.1, 0x1e1b18],
+    [8.2, -2.5, 2.4, 0x452c1b],
+  ];
+  for (const [cx, cz, rot, patch] of cowSpots) {
+    const cow = createPropModel('cow', 0, patch);
+    if (cow) {
+      cow.position.set(cx, -0.13, cz);
+      cow.rotation.y = rot;
+      cow.scale.setScalar(1.32);
+      g.add(cow);
+    }
+  }
+
+  // Countryside stacked hay bales & wooden farm cart near the barn exterior
+  const extHay = createPropModel('hay_bales');
+  if (extHay) {
+    extHay.position.set(gridW / 2 + 1.8, -0.12, 3.8);
+    extHay.scale.setScalar(1.35);
+    g.add(extHay);
+  }
+
+  // Surrounding countryside tree groves & dry pasture brush framing the horizon
+  const groveTrees: Array<[number, number, number]> = [
+    [-4.8, -6.4, 1.25],
+    [2.4, -7.0, 1.35],
+    [6.2, -6.2, 1.2],
+    [8.8, -5.2, 1.3],
+    [9.4, 0.4, 1.15],
+    [8.6, 5.4, 1.25],
+    [3.6, 6.8, 1.15],
+    [-4.6, 6.2, 1.1],
+    [-9.6, -2.8, 1.3],
+    [-9.8, 3.4, 1.2],
+  ];
+  for (const [tx, tz, sc] of groveTrees) {
+    const t = createYardTreeModel(sc);
+    t.position.set(tx, -0.14, tz);
+    g.add(t);
+  }
+
+  // Single rustic wooden farmyard light pole near the farmhouse approach
+  const farmPole = createStreetlamp(3.6, false);
+  farmPole.position.set(-gridW / 2 - 0.6, -0.12, 3.2);
+  g.add(farmPole);
 }

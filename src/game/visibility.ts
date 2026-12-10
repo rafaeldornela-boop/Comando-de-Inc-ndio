@@ -13,13 +13,17 @@ export function recomputeVisibility(state: TacticalGameState): TacticalGameState
         tile.roomType === 'exterior' ||
         tile.roomType === 'safe_zone' ||
         tile.roomType === 'porch' ||
-        tile.roomType === 'loading_bay',
+        tile.roomType === 'loading_bay' ||
+        tile.roomType === 'forecourt' ||
+        tile.roomType === 'vegetation',
       explored:
         tile.explored ||
         tile.roomType === 'exterior' ||
         tile.roomType === 'safe_zone' ||
         tile.roomType === 'porch' ||
-        tile.roomType === 'loading_bay',
+        tile.roomType === 'loading_bay' ||
+        tile.roomType === 'forecourt' ||
+        tile.roomType === 'vegetation',
     })),
   );
 

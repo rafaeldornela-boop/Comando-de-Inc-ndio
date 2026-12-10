@@ -13,7 +13,13 @@ export type RoomType =
   | 'shop'
   | 'warehouse'
   | 'office'
-  | 'loading_bay';
+  | 'loading_bay'
+  | 'lobby'
+  | 'forecourt'
+  | 'oil_bay'
+  | 'vegetation'
+  | 'barn'
+  | 'rural_house';
 
 export type CombustibleType =
   | 'none'
@@ -98,7 +104,20 @@ export type PropKind =
   | 'parked_car'
   | 'bakery_oven'
   | 'display_case'
-  | 'hazard_barrier';
+  | 'hazard_barrier'
+  // New scenario props (Condomínio, Posto de Combustíveis, Sítio Rural)
+  | 'intercom_desk'
+  | 'washer_dryer'
+  | 'fuel_pump'
+  | 'fuel_tank'
+  | 'oil_drum_rack'
+  | 'car_lift'
+  | 'tractor'
+  | 'hay_bales'
+  | 'cow'
+  | 'bush_cluster'
+  | 'water_cistern'
+  | 'rural_fence';
 
 /**
  * Independent visual composition element placed inside a tactical tile.
@@ -127,9 +146,11 @@ export interface Tile {
   ember: boolean;
   /** 0 = limpo, 1 = leve, 2 = densa, 3 = crítica (visibilidade zero) */
   smoke: number;
-  /** 0 = limpo, 1 = vazamento leve, 2 = concentração explosiva de gás */
+  /** 0 = limpo, 1 = vazamento leve, 2 = concentração explosiva de gás ou combustível */
   gas?: number;
-  /** Registro/válvula de gás controlável via ação Isolar */
+  /** Origem do vazamento: gás encanado (padrão) ou combustível líquido/vapor */
+  gasSourceKind?: 'gas' | 'fuel';
+  /** Registro/válvula de gás ou bloqueio de combustível controlável via ação Isolar */
   gasValve?: boolean;
   gasValveClosed?: boolean;
   /** Quadro elétrico controlável via ação Isolar */
@@ -199,6 +220,13 @@ export type FirefighterClassId =
   | 'produtos_perigosos';
 
 export type FirefighterStatus = 'operational' | 'injured' | 'incapacitated';
+export type FirefighterOperationalCondition =
+  | 'normal'
+  | 'cansado'
+  | 'exposto'
+  | 'ferido'
+  | 'incapacitado';
+export type ScbaStatusLevel = 'cheio' | 'adequado' | 'atencao' | 'critico' | 'esgotado';
 export type SquadTeam = 'alfa' | 'bravo';
 
 export type FirefighterPerkId =
@@ -273,10 +301,18 @@ export interface Firefighter {
   /** Exaustão física 0–100% */
   exhaustion: number;
   status: FirefighterStatus;
+  /** Condição operacional detalhada do bombeiro (Normal, Cansado, Exposto, Ferido, Incapacitado) */
+  operationalCondition?: FirefighterOperationalCondition;
+  /** Acúmulo de exposição recente à fumaça/gás (0–100) */
+  smokeExposure?: number;
+  /** Turnos consecutivos carregando peso/vítima */
+  carryTurns?: number;
   equipment: EquipmentItem[];
   /** ID da vítima ou bombeiro incapacitado sendo carregado */
   carryingId: string | null;
   carryingKind: 'victim' | 'firefighter' | null;
+  /** ID da vítima consciente/assistida sendo acompanhada a pé */
+  escortingVictimId?: string | null;
   /** Já usou apoio tático neste turno */
   usedSupportThisTurn: boolean;
   /** Já recebeu bônus de PA por isolamento técnico neste turno */
@@ -309,6 +345,19 @@ export interface VictimVisualProfile {
   facingYaw?: number;
 }
 
+export type VictimBehaviorState =
+  | 'panicked'
+  | 'disoriented'
+  | 'cooperative'
+  | 'incapacitated'
+  | 'trapped'
+  | 'injured_limited'
+  | 'seeking_exit';
+
+export type VictimClinicalCondition = 'estavel' | 'atencao' | 'grave' | 'critico';
+
+export type TriagePriority = 'imediata' | 'urgente' | 'estavel';
+
 export interface PointOfInterest {
   id: string;
   kind: PoiKind;
@@ -319,23 +368,59 @@ export interface PointOfInterest {
   revealed: boolean;
   /** Identificado por câmera térmica antes de inspeção direta */
   thermalIdentified: boolean;
-  /** Se for vítima: condição vital 0–100 */
+  /** Se for vítima: condição vital interna 0–100 (NUNCA expor como número artificial ao jogador) */
   health: number;
   /** Estabilizada com atendimento inicial (reduz perda de vida por fumaça/calor) */
   stabilized: boolean;
   /** Carregada por um bombeiro */
   carriedBy: string | null;
+  /** Acompanhada a pé por um bombeiro (evacuação assistida) */
+  escortedBy?: string | null;
   /** Resgatada na zona segura */
   rescued: boolean;
   /** Vítima perdida por fogo/fumaça */
   lost: boolean;
   /** Perfil visual 3D individual (tipo corporal, pose, roupas) */
   victimProfile?: VictimVisualProfile;
+  /** Estado comportamental dinâmico da vítima */
+  behaviorState?: VictimBehaviorState;
+  /** Condição clínica compreensível (Estável, Atenção, Grave, Crítico) */
+  clinicalCondition?: VictimClinicalCondition;
+  /** Prioridade atribuída na triagem APH (Vermelha/Imediata, Amarela/Urgente, Verde/Estável) */
+  triagePriority?: TriagePriority | null;
+  /** Se a vítima já passou por avaliação clínica/triagem */
+  triageEvaluated?: boolean;
+  /** Hemorragia ativa que agrava a condição até ser controlada */
+  bleeding?: boolean;
+  /** Hemorragia controlada por APH/primeiros socorros */
+  hemorrhageControlled?: boolean;
+  /** Ferimento físico que reduz a mobilidade */
+  wounded?: boolean;
+  /** Curativo/imobilização aplicada */
+  woundTreated?: boolean;
+  /** Preparada para transporte seguro (proteção ampliada e extração eficiente) */
+  transportPrepared?: boolean;
+  /** Presa sob escombros/ferragens — exige salvamento técnico antes de mover */
+  trappedInRubble?: boolean;
+  /** Acúmulo interno de exposição à fumaça (0–100) */
+  smokeExposure?: number;
+  /** Acúmulo interno de exposição ao calor (0–100) */
+  heatExposure?: number;
+  /** Turnos acumulados em ambiente perigoso */
+  hazardExposureTurns?: number;
+  /** Encaminhada para atendimento médico ao chegar na zona segura / ponto de triagem */
+  referredForCare?: boolean;
+  /** Sinaliza se a vítima foi deixada para trás em área com risco ativo */
+  abandonedInHazard?: boolean;
+  /** Acalmada pela presença ou orientação direta de um bombeiro */
+  calmedByTeam?: boolean;
 }
 
 export type ActionMode =
   | 'move'
   | 'hose'
+  | 'hose_line'
+  | 'truck_pos'
   | 'extinguisher'
   | 'protect'
   | 'isolate'
@@ -347,6 +432,56 @@ export type ActionMode =
   | 'carry'
   | 'trade'
   | 'support';
+
+export type WaterSourceKind = 'truck' | 'hydrant';
+
+export interface HydrantConfig {
+  id: string;
+  name: string;
+  pos: GridPos;
+  flowRateLpm: number;
+}
+
+export interface HydrantState extends HydrantConfig {
+  connected: boolean;
+  supplyingTruck: boolean;
+  operational: boolean;
+}
+
+export type HoseLineStatus = 'connected' | 'disconnected' | 'damaged' | 'no_water';
+
+export interface HoseLineState {
+  id: string;
+  firefighterId: string;
+  sourceKind: WaterSourceKind;
+  sourceId: string;
+  sourcePos: GridPos;
+  path: GridPos[];
+  maxLength: number;
+  status: HoseLineStatus;
+  statusReason?: string;
+}
+
+export interface WaterSupplyTelemetry {
+  totalWaterUsedLiters: number;
+  truckWaterUsedLiters: number;
+  hydrantWaterUsedLiters: number;
+  refillsCount: number;
+  hoseLinesEstablished: number;
+  supplyInterruptions: number;
+  sourcesUsed: string[];
+}
+
+export interface WaterSystemState {
+  truckPos: GridPos;
+  truckWaterLiters: number;
+  truckMaxWaterLiters: number;
+  truckFlowRateLpm: number;
+  flowUsedThisTurn: Record<string, number>;
+  hydrants: HydrantState[];
+  hoseLines: HoseLineState[];
+  telemetry: WaterSupplyTelemetry;
+}
 
 export type TurnEventKind =
   | 'fire_spread'
@@ -368,8 +503,17 @@ export type TurnEventKind =
   | 'rubble_fall'
   | 'firefighter_hazard'
   | 'firefighter_down'
+  | 'scba_low'
   | 'victim_hazard'
+  | 'victim_moved'
+  | 'victim_triage'
+  | 'victim_freed'
+  | 'victim_self_rescued'
   | 'victim_lost'
+  | 'hose_damaged'
+  | 'hose_disconnected'
+  | 'water_refill'
+  | 'water_empty'
   | 'action_feedback';
 
 export interface TurnEvent {
@@ -387,7 +531,9 @@ export type ScenarioType =
   | 'comercial'
   | 'galpao'
   | 'industrial'
-  | 'gas';
+  | 'gas'
+  | 'posto'
+  | 'rural';
 
 export interface MissionConfig {
   id: string;
@@ -407,6 +553,12 @@ export interface MissionConfig {
   rooms: RoomDefinition[];
   safeZoneTiles: GridPos[];
   resupplyTiles: GridPos[];
+  /** Posição inicial configurável da viatura ABT na grade (padrão { x: 0, y: 4 }) */
+  truckInitialPos?: GridPos;
+  /** Capacidade inicial configurável do reservatório de água da ABT em litros (padrão 1500) */
+  truckWaterCapacityLiters?: number;
+  /** Hidrantes presentes no cenário */
+  hydrants?: HydrantConfig[];
 }
 
 export type CommandGrade = 'S' | 'A' | 'B' | 'C' | 'F';
@@ -423,6 +575,17 @@ export interface IndividualXpEntry {
   totalXp: number;
   highlights: string[];
   victimsRescued?: number;
+}
+
+export interface HumanConsequencesReport {
+  victimsRescued: number;
+  victimsStabilized: number;
+  victimsReferredForCare: number;
+  victimsLost: number;
+  victimsAbandonedInHazard: number;
+  firefightersInjured: number;
+  firefightersSidelined: number;
+  firefightersNeedTreatment: number;
 }
 
 export interface MissionOutcome {
@@ -445,6 +608,8 @@ export interface MissionOutcome {
   hazardsIsolated: number;
   xpEarnedPerFirefighter: number;
   individualXp?: Record<string, IndividualXpEntry>;
+  waterReport?: WaterSupplyTelemetry;
+  humanReport?: HumanConsequencesReport;
   decisionsSummary: string[];
 }
 
@@ -470,6 +635,8 @@ export interface TacticalGameState {
   surprisesDiscovered?: string[];
   fieldAlert?: string | null;
   hardcoreMode?: boolean;
+  /** Sistema de abastecimento de água, hidrantes e linhas de mangueira */
+  waterSystem: WaterSystemState;
   /** Eventos do último avanço de turno (para animação e relatório tático) */
   lastTurnEvents: TurnEvent[];
   /** Log resumido de acontecimentos recentes */

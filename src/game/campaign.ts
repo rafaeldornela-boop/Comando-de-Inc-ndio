@@ -62,6 +62,16 @@ export interface MissionHistoryEntry {
   runs: number;
 }
 
+export interface CampaignHumanMetrics {
+  victimsRescued: number;
+  victimsStabilized: number;
+  victimsReferredForCare: number;
+  victimsLost: number;
+  firefightersInjured: number;
+  firefightersSidelined: number;
+  treatmentsRequired: number;
+}
+
 export interface CampaignState {
   version?: number;
   day: number;
@@ -70,6 +80,7 @@ export interface CampaignState {
   trainingUsedThisCycle: boolean;
   roster: RosterMember[];
   completedMissions: Record<string, MissionHistoryEntry>;
+  humanMetrics?: CampaignHumanMetrics;
   operationsLog: string[];
 }
 
@@ -171,6 +182,15 @@ export function createInitialCampaignState(): CampaignState {
       },
     ],
     completedMissions: {},
+    humanMetrics: {
+      victimsRescued: 0,
+      victimsStabilized: 0,
+      victimsReferredForCare: 0,
+      victimsLost: 0,
+      firefightersInjured: 0,
+      firefightersSidelined: 0,
+      treatmentsRequired: 0,
+    },
     operationsLog: [
       'Estação 01 ativa. Defina a classe e as habilidades de cada bombeiro antes de despachar a guarnição.',
     ],
@@ -238,6 +258,36 @@ export function migrateCampaignState(rawParsed: Partial<CampaignState> | null | 
       rawParsed.completedMissions && typeof rawParsed.completedMissions === 'object'
         ? rawParsed.completedMissions
         : {},
+    humanMetrics: {
+      victimsRescued:
+        typeof rawParsed.humanMetrics?.victimsRescued === 'number'
+          ? rawParsed.humanMetrics.victimsRescued
+          : 0,
+      victimsStabilized:
+        typeof rawParsed.humanMetrics?.victimsStabilized === 'number'
+          ? rawParsed.humanMetrics.victimsStabilized
+          : 0,
+      victimsReferredForCare:
+        typeof rawParsed.humanMetrics?.victimsReferredForCare === 'number'
+          ? rawParsed.humanMetrics.victimsReferredForCare
+          : 0,
+      victimsLost:
+        typeof rawParsed.humanMetrics?.victimsLost === 'number'
+          ? rawParsed.humanMetrics.victimsLost
+          : 0,
+      firefightersInjured:
+        typeof rawParsed.humanMetrics?.firefightersInjured === 'number'
+          ? rawParsed.humanMetrics.firefightersInjured
+          : 0,
+      firefightersSidelined:
+        typeof rawParsed.humanMetrics?.firefightersSidelined === 'number'
+          ? rawParsed.humanMetrics.firefightersSidelined
+          : 0,
+      treatmentsRequired:
+        typeof rawParsed.humanMetrics?.treatmentsRequired === 'number'
+          ? rawParsed.humanMetrics.treatmentsRequired
+          : 0,
+    },
     operationsLog: Array.isArray(rawParsed.operationsLog)
       ? rawParsed.operationsLog.slice(0, 12)
       : fallback.operationsLog,
@@ -558,7 +608,30 @@ export function applyMissionOutcomeToCampaign(
     runs: (prevHist?.runs ?? 0) + 1,
   };
 
-  const summary = `Dia ${campaign.day}: ${state.mission.title} — ${outcome.classification} (Nota ${outcome.grade}, ${outcome.victimsRescued}/${outcome.victimsTotal} vítimas).`;
+  const prevHuman = campaign.humanMetrics ?? {
+    victimsRescued: 0,
+    victimsStabilized: 0,
+    victimsReferredForCare: 0,
+    victimsLost: 0,
+    firefightersInjured: 0,
+    firefightersSidelined: 0,
+    treatmentsRequired: 0,
+  };
+  const hr = outcome.humanReport;
+  const newlySidelined = updatedRoster.filter((m) => m.injuryMissionsRemaining > 0 && !m.kia).length;
+  const nextHumanMetrics: CampaignHumanMetrics = {
+    victimsRescued: prevHuman.victimsRescued + (hr?.victimsRescued ?? outcome.victimsRescued),
+    victimsStabilized: prevHuman.victimsStabilized + (hr?.victimsStabilized ?? 0),
+    victimsReferredForCare: prevHuman.victimsReferredForCare + (hr?.victimsReferredForCare ?? 0),
+    victimsLost: prevHuman.victimsLost + (hr?.victimsLost ?? outcome.victimsLost),
+    firefightersInjured: prevHuman.firefightersInjured + outcome.firefightersInjured + outcome.firefightersDown,
+    firefightersSidelined: prevHuman.firefightersSidelined + (hr?.firefightersSidelined ?? newlySidelined),
+    treatmentsRequired: newlySidelined,
+  };
+
+  const treatmentNote =
+    newlySidelined > 0 ? ` · ${newlySidelined} bombeiro(s) aguardam tratamento no Quartel` : '';
+  const summary = `Dia ${campaign.day}: ${state.mission.title} — ${outcome.classification} (Nota ${outcome.grade}, ${outcome.victimsRescued}/${outcome.victimsTotal} vítimas${treatmentNote}).`;
 
   const next: CampaignState = {
     ...campaign,
@@ -571,6 +644,7 @@ export function applyMissionOutcomeToCampaign(
       ...campaign.completedMissions,
       [state.mission.id]: nextHist,
     },
+    humanMetrics: nextHumanMetrics,
     operationsLog: [summary, ...campaign.operationsLog].slice(0, 12),
   };
   saveCampaignState(next);

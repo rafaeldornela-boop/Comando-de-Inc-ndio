@@ -11,6 +11,12 @@ import {
   RoomType,
   Tile,
 } from './types';
+import {
+  EXPANDED_MISSIONS,
+  MISSION_CONDOMINIO_ACACIAS,
+  MISSION_POSTO_HORIZONTE,
+  MISSION_SITIO_BOA_VISTA,
+} from './missionsExpanded';
 
 export interface MissionBlueprint {
   config: MissionConfig;
@@ -293,6 +299,12 @@ export const MISSION_RESIDENCIA_ALMEIDA: MissionBlueprint = {
       { x: 0, y: 5 }, { x: 1, y: 5 },
       { x: 0, y: 6 }, { x: 1, y: 6 },
     ],
+    truckInitialPos: { x: 0, y: 4 },
+    truckWaterCapacityLiters: 1500,
+    hydrants: [
+      { id: 'hyd_res_1', name: 'Hidrante da Calçada (Sul)', pos: { x: 2, y: 8 }, flowRateLpm: 600 },
+      { id: 'hyd_res_2', name: 'Hidrante Lateral (Leste)', pos: { x: 11, y: 5 }, flowRateLpm: 550 },
+    ],
   },
 
   createTiles: () => {
@@ -571,6 +583,12 @@ export const MISSION_PADARIA_CENTRAL: MissionBlueprint = {
       { x: 0, y: 4 }, { x: 1, y: 4 },
       { x: 0, y: 5 }, { x: 1, y: 5 },
       { x: 0, y: 6 }, { x: 1, y: 6 },
+    ],
+    truckInitialPos: { x: 0, y: 4 },
+    truckWaterCapacityLiters: 1500,
+    hydrants: [
+      { id: 'hyd_pad_1', name: 'Hidrante da Avenida (Sul)', pos: { x: 1, y: 8 }, flowRateLpm: 650 },
+      { id: 'hyd_pad_2', name: 'Hidrante Comercial (Leste)', pos: { x: 11, y: 4 }, flowRateLpm: 600 },
     ],
   },
 
@@ -867,6 +885,12 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
       { x: 0, y: 5 }, { x: 1, y: 5 },
       { x: 0, y: 6 }, { x: 1, y: 6 },
     ],
+    truckInitialPos: { x: 0, y: 4 },
+    truckWaterCapacityLiters: 1500,
+    hydrants: [
+      { id: 'hyd_dep_1', name: 'Hidrante Industrial (Oeste)', pos: { x: 1, y: 1 }, flowRateLpm: 750 },
+      { id: 'hyd_dep_2', name: 'Hidrante da Doca (Sul)', pos: { x: 8, y: 8 }, flowRateLpm: 700 },
+    ],
   },
 
   createTiles: () => {
@@ -1103,10 +1127,17 @@ export const MISSION_DEPOSITO_VERTICE: MissionBlueprint = {
   ],
 };
 
+export {
+  MISSION_CONDOMINIO_ACACIAS,
+  MISSION_POSTO_HORIZONTE,
+  MISSION_SITIO_BOA_VISTA,
+};
+
 export const MISSIONS: MissionBlueprint[] = [
   MISSION_RESIDENCIA_ALMEIDA,
   MISSION_PADARIA_CENTRAL,
   MISSION_DEPOSITO_VERTICE,
+  ...EXPANDED_MISSIONS,
 ];
 
 export function getMissionById(id: string): MissionBlueprint {

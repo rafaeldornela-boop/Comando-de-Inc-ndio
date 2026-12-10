@@ -197,6 +197,105 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
           </div>
         )}
 
+        {outcome.waterReport && (
+          <div
+            data-testid="water-report-section"
+            className="mb-4 bg-[#0E141D] border border-slate-800/90 rounded-md p-3"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-cyan-300 mb-2">
+              Logística Hídrica da Ocorrência
+            </div>
+            <div className="grid grid-cols-4 gap-2 text-xs mb-2">
+              <div>
+                <div className="text-[10px] text-slate-400">Água Usada</div>
+                <div className="font-mono-tabular font-bold text-sky-200">
+                  {outcome.waterReport.totalWaterUsedLiters} L
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Linhas</div>
+                <div className="font-mono-tabular font-bold text-slate-100">
+                  {outcome.waterReport.hoseLinesEstablished}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Abastec.</div>
+                <div className="font-mono-tabular font-bold text-emerald-300">
+                  {outcome.waterReport.refillsCount}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Interrupções</div>
+                <div
+                  className={`font-mono-tabular font-bold ${
+                    outcome.waterReport.supplyInterruptions > 0 ? 'text-amber-300' : 'text-slate-100'
+                  }`}
+                >
+                  {outcome.waterReport.supplyInterruptions}
+                </div>
+              </div>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Fontes utilizadas:{' '}
+              <span className="text-slate-200">
+                {outcome.waterReport.sourcesUsed.length > 0
+                  ? outcome.waterReport.sourcesUsed.join(', ')
+                  : 'Nenhuma linha hidráulica armada'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {outcome.humanReport && (
+          <div
+            data-testid="human-report-section"
+            className="mb-4 bg-[#0E141D] border border-slate-800/90 rounded-md p-3"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-300 mb-2">
+              Consequências Humanas &amp; APH
+            </div>
+            <div className="grid grid-cols-4 gap-2 text-xs">
+              <div>
+                <div className="text-[10px] text-slate-400">Estabilizadas</div>
+                <div className="font-mono-tabular font-bold text-emerald-300">
+                  {outcome.humanReport.victimsStabilized}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Encaminhadas</div>
+                <div className="font-mono-tabular font-bold text-sky-300">
+                  {outcome.humanReport.victimsReferredForCare}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Perdidas</div>
+                <div
+                  className={`font-mono-tabular font-bold ${
+                    outcome.humanReport.victimsLost > 0 ? 'text-red-400' : 'text-slate-100'
+                  }`}
+                >
+                  {outcome.humanReport.victimsLost}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Afastados</div>
+                <div
+                  className={`font-mono-tabular font-bold ${
+                    outcome.humanReport.firefightersSidelined > 0 ? 'text-amber-300' : 'text-slate-100'
+                  }`}
+                >
+                  {outcome.humanReport.firefightersSidelined}
+                </div>
+              </div>
+            </div>
+            {outcome.humanReport.firefightersNeedTreatment > 0 && (
+              <div className="text-[11px] text-amber-300 mt-1.5">
+                {outcome.humanReport.firefightersNeedTreatment} bombeiro(s) necessitam de tratamento médico no Quartel.
+              </div>
+            )}
+          </div>
+        )}
+
         {outcome.decisionsSummary.length > 0 && (
           <ul className="space-y-1 text-xs text-slate-300 mb-5 bg-[#0E141D] border border-slate-800/90 rounded-md p-3">
             {outcome.decisionsSummary.map((line, i) => (

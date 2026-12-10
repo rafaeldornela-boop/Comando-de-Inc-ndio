@@ -85,16 +85,18 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
   const prevGas: number[][] = state.tiles.map((row) => row.map((t) => t.gas ?? 0));
 
   // Helper: check if a room has an open/broken exterior window or open exterior door (ventilation)
+  const isOpenAirType = (rt: Tile['roomType']) =>
+    rt === 'exterior' || rt === 'safe_zone' || rt === 'porch' || rt === 'forecourt' || rt === 'vegetation';
   const roomVentilation = new Map<string, boolean>();
   for (const edge of Object.values(edges)) {
     if (!edge.isExterior) continue;
     if (!isEdgeVenting(edge)) continue;
     const ta = tiles[edge.a.y][edge.a.x];
     const tb = tiles[edge.b.y][edge.b.x];
-    if (ta.roomType !== 'exterior' && ta.roomType !== 'safe_zone' && ta.roomType !== 'porch') {
+    if (!isOpenAirType(ta.roomType)) {
       roomVentilation.set(ta.roomId, true);
     }
-    if (tb.roomType !== 'exterior' && tb.roomType !== 'safe_zone' && tb.roomType !== 'porch') {
+    if (!isOpenAirType(tb.roomType)) {
       roomVentilation.set(tb.roomId, true);
     }
   }
@@ -243,9 +245,21 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         if (prevFire[ny][nx] === 0 && target.combustible !== 'none') {
           const base = f === 1 ? 0.14 : f === 2 ? 0.30 : 0.48;
           const targetVented = roomVentilation.get(target.roomId) ?? false;
+          // Rural vegetation open-air breeze accelerates wildfire spread across dry brush & exposed farm structures
+          const vegetationWindBonus =
+            tile.roomType === 'vegetation' &&
+            (target.roomType === 'vegetation' || target.roomType === 'barn' || target.roomType === 'rural_house')
+              ? 0.12
+              : 0;
           const spreadChance = Math.min(
             0.85,
-            Math.max(0.05, base + combustibleSpreadBonus(target.combustible) + (targetVented ? 0.10 : 0)),
+            Math.max(
+              0.05,
+              base +
+                combustibleSpreadBonus(target.combustible) +
+                (targetVented ? 0.10 : 0) +
+                vegetationWindBonus,
+            ),
           );
           if (rand() < spreadChance) {
             pendingFireIncrease.push({ x: nx, y: ny, level: 1, from: { x, y } });
@@ -297,7 +311,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
     }
   }
 
-  // 2C. Dynamic Gas Leaks, Ventilation & Gas Explosions
+  // 2C. Dynamic Gas & Fuel Leaks, Ventilation & Deterministic Ignition Explosions
   for (let y = 0; y < state.height; y++) {
     for (let x = 0; x < state.width; x++) {
       const tile = tiles[y][x];
@@ -305,6 +319,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         tile.gas = 2;
       } else {
         let maxNeighborGas = prevGas[y][x];
+        let neighborFuelOrigin = tile.gasSourceKind === 'fuel';
         for (const dir of CARDINAL_DIRS) {
           const nx = x + dir.x;
           const ny = y + dir.y;
@@ -313,27 +328,37 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           if (!isEdgeVenting(edge)) continue;
           if (prevGas[ny][nx] > maxNeighborGas) {
             maxNeighborGas = prevGas[ny][nx];
+            if (state.tiles[ny][nx].gasSourceKind === 'fuel') {
+              neighborFuelOrigin = true;
+            }
           }
         }
         const isVented = roomVentilation.get(tile.roomId) ?? false;
         if (tile.roomType === 'exterior' || tile.roomType === 'safe_zone') {
           tile.gas = 0;
-        } else if (isVented && (tile.gas ?? 0) > 0) {
+        } else if (isVented && (tile.gas ?? 0) > 0 && tile.gasSourceKind !== 'fuel') {
           tile.gas = Math.max(0, (tile.gas ?? 0) - 1);
         } else if (maxNeighborGas >= 2 && (tile.gas ?? 0) < 1 && rand() < 0.55) {
           tile.gas = 1;
+          if (neighborFuelOrigin) {
+            tile.gasSourceKind = 'fuel';
+          }
+          const isFuel = tile.gasSourceKind === 'fuel';
           pushEvent(
             'gas_spread',
             { x, y },
-            'Vazamento de gás',
-            `Nuvem inflamável de gás avançou para (${x + 1},${y + 1}).`,
+            isFuel ? 'Vazamento de combustível' : 'Vazamento de gás',
+            isFuel
+              ? `Combustível e vapores inflamáveis escoaram para (${x + 1},${y + 1}).`
+              : `Nuvem inflamável de gás avançou para (${x + 1},${y + 1}).`,
             'warning',
           );
         }
       }
 
-      // Ignition check: Gas + Fire or Electrical Spark => Gas Explosion!
+      // Deterministic ignition check: Gas/Fuel + Fire or Electrical Spark => Explosion/Flash Ignition!
       if ((tile.gas ?? 0) >= 1 && (tile.fire >= 1 || tile.electrified)) {
+        const isFuel = tile.gasSourceKind === 'fuel';
         tile.gas = 0;
         tile.fire = 3;
         tile.smoke = 3;
@@ -342,8 +367,10 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         pushEvent(
           'gas_explosion',
           { x, y },
-          'EXPLOSÃO DE GÁS!',
-          `Bolsa de gás inflamou em (${x + 1},${y + 1}), causando danos graves à estrutura!`,
+          isFuel ? 'IGNIÇÃO DE COMBUSTÍVEL!' : 'EXPLOSÃO DE GÁS!',
+          isFuel
+            ? `Vazamento de combustível entrou em ignição em (${x + 1},${y + 1}), propagando chamas intensas!`
+            : `Bolsa de gás inflamou em (${x + 1},${y + 1}), causando danos graves à estrutura!`,
           'critical',
         );
         for (const dir of CARDINAL_DIRS) {
@@ -406,6 +433,23 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
       const tile = tiles[y][x];
       if (tile.roomType === 'exterior' || tile.roomType === 'safe_zone' || tile.roomType === 'porch') {
         tile.smoke = Math.max(0, tile.smoke - 1);
+        if ((tile.protectedTurns ?? 0) > 0) {
+          tile.protectedTurns = Math.max(0, (tile.protectedTurns ?? 0) - 1);
+        }
+        continue;
+      }
+
+      if (tile.roomType === 'vegetation' || tile.roomType === 'forecourt') {
+        if (tile.fire >= 2) {
+          tile.smoke = Math.min(3, Math.max(tile.smoke, 2));
+        } else if (tile.fire === 1) {
+          tile.smoke = Math.min(2, Math.max(tile.smoke, 1));
+        } else {
+          tile.smoke = Math.max(0, tile.smoke - 1);
+        }
+        if ((tile.protectedTurns ?? 0) > 0) {
+          tile.protectedTurns = Math.max(0, (tile.protectedTurns ?? 0) - 1);
+        }
         continue;
       }
 

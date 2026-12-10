@@ -2,18 +2,24 @@ import { applyRosterToMissionFirefighters, CampaignState } from './campaign';
 import { createEmptyActionMetrics } from './classes';
 import { simulateFireAndSmokeTurn } from './fire';
 import { simulateHazardsTurn } from './hazards';
+import {
+  computeFirefighterOperationalCondition,
+  hydrateMissionPois,
+} from './humanFactors';
 import { MISSION_RESIDENCIA_ALMEIDA, MissionBlueprint } from './missions';
 import {
   ActionMode,
   CommandGrade,
   GamePhase,
   GridPos,
+  HumanConsequencesReport,
   IndividualXpEntry,
   MissionOutcome,
   OutcomeClassification,
   TacticalGameState,
 } from './types';
 import { recomputeVisibility } from './visibility';
+import { createInitialWaterSystem, simulateWaterSystemTurn, WATER_CONFIG } from './water';
 
 export function countActiveFires(state: TacticalGameState): number {
   let count = 0;
@@ -73,6 +79,10 @@ export function createInitialMissionState(
     : rawFirefighters;
   const firefighters = hydrated.map((ff) => ({
     ...ff,
+    smokeExposure: ff.smokeExposure ?? 0,
+    carryTurns: ff.carryTurns ?? 0,
+    escortingVictimId: ff.escortingVictimId ?? null,
+    operationalCondition: computeFirefighterOperationalCondition(ff),
     actionMetrics: ff.actionMetrics ? { ...ff.actionMetrics } : createEmptyActionMetrics(),
   }));
 
@@ -86,7 +96,7 @@ export function createInitialMissionState(
     tiles: blueprint.createTiles(),
     edges: blueprint.createEdges(),
     firefighters,
-    pois: blueprint.createPois(),
+    pois: hydrateMissionPois(blueprint.createPois()),
     selectedFirefighterId: firefighters[0]?.id ?? 'ff_1',
     activeMode: 'move',
     inspectedTile: null,
@@ -98,9 +108,14 @@ export function createInitialMissionState(
     surprisesDiscovered: [],
     fieldAlert: null,
     hardcoreMode: campaign?.hardcoreMode ?? false,
+    waterSystem: createInitialWaterSystem(
+      blueprint.config.hydrants ?? [],
+      blueprint.config.truckInitialPos ?? WATER_CONFIG.defaultTruckPos,
+      blueprint.config.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters,
+    ),
     lastTurnEvents: [],
     actionLog: [
-      `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição posicionada junto à viatura ABT.`,
+      `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição posicionada junto à viatura ABT (${blueprint.config.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters} L de água).`,
       blueprint.config.uncertaintyHint ?? 'Explore com cautela — informações do despacho são preliminares.',
     ],
     outcome: null,
@@ -220,6 +235,41 @@ export function buildOutcomeSnapshot(
   } else {
     decisionsSummary.push('Toda a guarnição manteve integridade operacional.');
   }
+  const victims = state.pois.filter((p) => p.kind === 'victim');
+  const victimsStabilized = victims.filter((v) => v.stabilized || v.triageEvaluated).length;
+  const victimsReferredForCare = victims.filter((v) => v.rescued && v.referredForCare).length;
+  const victimsAbandonedInHazard = victims.filter((v) => v.abandonedInHazard && !v.rescued).length;
+  const firefightersSidelined = state.firefighters.filter(
+    (f) => f.status === 'incapacitated' || f.status === 'injured' || f.health <= 55,
+  ).length;
+  const humanReport: HumanConsequencesReport = {
+    victimsRescued: victimStats.rescued,
+    victimsStabilized,
+    victimsReferredForCare,
+    victimsLost: victimStats.lost,
+    victimsAbandonedInHazard,
+    firefightersInjured: injured,
+    firefightersSidelined,
+    firefightersNeedTreatment: firefightersSidelined,
+  };
+
+  if (victimsStabilized > 0 || victimsReferredForCare > 0) {
+    decisionsSummary.push(
+      `APH e triagem: ${victimsStabilized} vítima(s) avaliada(s)/estabilizada(s), ${victimsReferredForCare} encaminhada(s) para atendimento médico.`,
+    );
+  }
+  if (victimsAbandonedInHazard > 0) {
+    decisionsSummary.push(
+      `Alerta humanitário: ${victimsAbandonedInHazard} vítima(s) deixada(s) em área de risco durante a operação.`,
+    );
+  }
+  const wt = state.waterSystem.telemetry;
+  if (wt.totalWaterUsedLiters > 0 || wt.hoseLinesEstablished > 0) {
+    const origins = wt.sourcesUsed.length > 0 ? wt.sourcesUsed.join(', ') : 'Viatura ABT-04';
+    decisionsSummary.push(
+      `Logística hídrica: ${wt.totalWaterUsedLiters} L empregados (${origins}), ${wt.hoseLinesEstablished} linha(s) armada(s)${wt.refillsCount > 0 ? `, ${wt.refillsCount} reabastecimento(s)` : ''}.`,
+    );
+  }
 
   const xpEarnedPerFirefighter =
     result === 'victory'
@@ -294,6 +344,11 @@ export function buildOutcomeSnapshot(
     hazardsIsolated,
     xpEarnedPerFirefighter,
     individualXp,
+    waterReport: {
+      ...state.waterSystem.telemetry,
+      sourcesUsed: [...state.waterSystem.telemetry.sourcesUsed],
+    },
+    humanReport,
     decisionsSummary,
   };
 }
@@ -368,12 +423,13 @@ export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
 
   const fireStep = simulateFireAndSmokeTurn(state);
   const hazardStep = simulateHazardsTurn(fireStep.state);
+  const waterStep = simulateWaterSystemTurn(hazardStep.state);
 
-  const allEvents = [...fireStep.events, ...hazardStep.events];
+  const allEvents = [...fireStep.events, ...hazardStep.events, ...waterStep.events];
   const eventSummaries = allEvents.slice(0, 5).map((e) => `${e.label} ${e.detail}`);
 
   let next: TacticalGameState = {
-    ...hazardStep.state,
+    ...waterStep.state,
     turn: state.turn + 1,
     activeMode: 'move',
     lastTurnEvents: allEvents,

@@ -450,6 +450,185 @@ export function createPropModel(
       addPart(g, new THREE.BoxGeometry(0.06, 0.52, 0.06), darkMetal, [0.32, 0.26, 0]);
       break;
     }
+
+    // === APARTMENT / CONDOMINIUM PROPS ===
+    case 'intercom_desk': {
+      // Condo reception / concierge desk with intercom monitor and key board
+      addPart(g, new THREE.BoxGeometry(0.78, 0.54, 0.42), woodDark, [0, 0.27, 0]);
+      addPart(g, new THREE.BoxGeometry(0.82, 0.05, 0.46), cream, [0, 0.565, 0]);
+      addPart(g, new THREE.BoxGeometry(0.78, 0.18, 0.06), woodWarm, [0, 0.68, 0.19]);
+      addPart(g, new THREE.BoxGeometry(0.24, 0.18, 0.04), darkMetal, [-0.12, 0.68, -0.06]);
+      addPart(
+        g,
+        new THREE.BoxGeometry(0.2, 0.13, 0.045),
+        getMat('intercomScreen', 0x38bdf8, 0.2, 0.2, { emissive: 0x0284c7, emissiveIntensity: 0.55 }),
+        [-0.12, 0.68, -0.055],
+        undefined,
+        false,
+      );
+      addPart(g, new THREE.BoxGeometry(0.16, 0.06, 0.12), slateMetal, [0.2, 0.61, -0.02], undefined, false);
+      break;
+    }
+
+    case 'washer_dryer': {
+      // Front-loading condo laundry machine with glass drum porthole & control dial
+      addPart(g, new THREE.BoxGeometry(0.48, 0.64, 0.46), whiteGloss, [0, 0.32, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.15, 0.15, 0.05, 14), slateMetal, [0, 0.3, 0.23], [Math.PI / 2, 0, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.11, 0.11, 0.06, 14), darkMetal, [0, 0.3, 0.235], [Math.PI / 2, 0, 0], false);
+      addPart(g, new THREE.BoxGeometry(0.42, 0.1, 0.025), slateMetal, [0, 0.56, 0.235], undefined, false);
+      addPart(g, new THREE.CylinderGeometry(0.025, 0.025, 0.03, 8), safetyRed, [0.14, 0.56, 0.25], [Math.PI / 2, 0, 0], false);
+      break;
+    }
+
+    // === GAS STATION / FORECOURT PROPS ===
+    case 'fuel_pump': {
+      // Classic illuminated gas station dispenser island with price display, canopy arch & hose nozzle
+      const pumpBlue = getMat('pumpBlue', 0x0369a1, 0.36, 0.42);
+      const displayLit = getMat('pumpDisp', 0x4ade80, 0.2, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.65 });
+      // Concrete island curb
+      addPart(g, new THREE.BoxGeometry(0.76, 0.1, 0.5), slateMetal, [0, 0.05, 0]);
+      // Main dispenser body
+      addPart(g, new THREE.BoxGeometry(0.44, 0.86, 0.3), whiteGloss, [0, 0.52, 0]);
+      addPart(g, new THREE.BoxGeometry(0.46, 0.16, 0.32), safetyRed, [0, 0.94, 0]);
+      addPart(g, new THREE.BoxGeometry(0.46, 0.22, 0.32), pumpBlue, [0, 0.24, 0]);
+      // Digital price/liter readout both sides
+      addPart(g, new THREE.BoxGeometry(0.32, 0.16, 0.32), displayLit, [0, 0.66, 0], undefined, false);
+      // Rubber hose loop & metal nozzle on side
+      addPart(g, new THREE.TorusGeometry(0.14, 0.024, 6, 12, Math.PI * 1.25), darkMetal, [0.24, 0.56, 0], [0, 0, -0.4], false);
+      addPart(g, new THREE.BoxGeometry(0.06, 0.14, 0.06), hazardYellow, [0.26, 0.68, 0.04], undefined, false);
+      break;
+    }
+
+    case 'fuel_tank': {
+      // Horizontal pressurized cylindrical fuel storage tank on steel cradles with hazard markings
+      addPart(g, new THREE.BoxGeometry(0.12, 0.22, 0.54), darkMetal, [-0.24, 0.11, 0]);
+      addPart(g, new THREE.BoxGeometry(0.12, 0.22, 0.54), darkMetal, [0.24, 0.11, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.28, 0.28, 0.78, 16), whiteGloss, [0, 0.44, 0], [0, 0, Math.PI / 2]);
+      addPart(g, new THREE.SphereGeometry(0.275, 12, 10), whiteGloss, [-0.38, 0.44, 0]);
+      addPart(g, new THREE.SphereGeometry(0.275, 12, 10), whiteGloss, [0.38, 0.44, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.292, 0.292, 0.12, 16), safetyRed, [0, 0.44, 0], [0, 0, Math.PI / 2]);
+      addPart(g, new THREE.CylinderGeometry(0.292, 0.292, 0.08, 16), hazardYellow, [0.2, 0.44, 0], [0, 0, Math.PI / 2]);
+      addPart(g, new THREE.CylinderGeometry(0.05, 0.05, 0.16, 8), darkMetal, [-0.14, 0.76, 0]);
+      break;
+    }
+
+    case 'oil_drum_rack': {
+      // Metal spill-containment pallet holding horizontal & upright lubricant oil drums
+      const oilBlue = getMat('oilBlue', 0x1d4ed8, 0.36, 0.52);
+      const oilAmber = getMat('oilAmber', 0xd97706, 0.38, 0.46);
+      addPart(g, new THREE.BoxGeometry(0.76, 0.09, 0.54), hazardYellow, [0, 0.045, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.16, 0.16, 0.54, 12), oilBlue, [-0.2, 0.35, -0.06]);
+      addPart(g, new THREE.CylinderGeometry(0.16, 0.16, 0.54, 12), oilAmber, [0.18, 0.35, -0.06]);
+      addPart(g, new THREE.CylinderGeometry(0.12, 0.12, 0.36, 10), safetyRed, [0, 0.26, 0.18]);
+      addPart(g, new THREE.BoxGeometry(0.74, 0.04, 0.04), darkMetal, [0, 0.62, -0.22]);
+      break;
+    }
+
+    case 'car_lift': {
+      // Twin-post automotive hydraulic service lift with steel swing arms
+      const liftRed = getMat('liftRed', 0xb91c1c, 0.38, 0.55);
+      addPart(g, new THREE.BoxGeometry(0.12, 1.12, 0.14), liftRed, [-0.36, 0.56, 0]);
+      addPart(g, new THREE.BoxGeometry(0.12, 1.12, 0.14), liftRed, [0.36, 0.56, 0]);
+      addPart(g, new THREE.BoxGeometry(0.84, 0.06, 0.1), darkMetal, [0, 1.1, 0]);
+      // Base plates & swing arms
+      addPart(g, new THREE.BoxGeometry(0.22, 0.04, 0.28), darkMetal, [-0.36, 0.02, 0]);
+      addPart(g, new THREE.BoxGeometry(0.22, 0.04, 0.28), darkMetal, [0.36, 0.02, 0]);
+      addPart(g, new THREE.BoxGeometry(0.24, 0.05, 0.44), steel, [-0.22, 0.26, 0], [0, 0.18, 0]);
+      addPart(g, new THREE.BoxGeometry(0.24, 0.05, 0.44), steel, [0.22, 0.26, 0], [0, -0.18, 0]);
+      break;
+    }
+
+    // === RURAL / FARM / WILDFIRE PROPS ===
+    case 'tractor': {
+      // Classic green/yellow farm tractor with oversized rear tires, hood, exhaust stack & cab rollbar
+      const tractorGreen = getMat('tractorGreen', 0x15803d, 0.42, 0.38);
+      const wheelRim = getMat('tractorRim', 0xeab308, 0.4, 0.35);
+      // Chassis & engine hood
+      addPart(g, new THREE.BoxGeometry(0.42, 0.28, 0.72), tractorGreen, [0, 0.34, 0.06]);
+      addPart(g, new THREE.BoxGeometry(0.32, 0.26, 0.34), tractorGreen, [0, 0.5, 0.22]);
+      // Open driver cab / roof canopy
+      addPart(g, new THREE.BoxGeometry(0.4, 0.05, 0.36), tractorGreen, [0, 0.92, -0.14]);
+      for (const [px, pz] of [[-0.18, -0.3], [0.18, -0.3], [-0.18, 0.02], [0.18, 0.02]]) {
+        addPart(g, new THREE.BoxGeometry(0.035, 0.46, 0.035), darkMetal, [px, 0.68, pz]);
+      }
+      // Vertical exhaust stack
+      addPart(g, new THREE.CylinderGeometry(0.025, 0.03, 0.42, 8), darkMetal, [0.14, 0.76, 0.3]);
+      // Big rear tractor tires + hubs
+      for (const rx of [-0.28, 0.28]) {
+        addPart(g, new THREE.CylinderGeometry(0.22, 0.22, 0.14, 12), darkMetal, [rx, 0.22, -0.18], [0, 0, Math.PI / 2]);
+        addPart(g, new THREE.CylinderGeometry(0.11, 0.11, 0.15, 10), wheelRim, [rx, 0.22, -0.18], [0, 0, Math.PI / 2], false);
+      }
+      // Smaller front tires
+      for (const fx of [-0.24, 0.24]) {
+        addPart(g, new THREE.CylinderGeometry(0.13, 0.13, 0.1, 10), darkMetal, [fx, 0.13, 0.3], [0, 0, Math.PI / 2]);
+      }
+      break;
+    }
+
+    case 'hay_bales': {
+      // Stacked golden straw/hay bales with twine bands
+      const straw = getMat('strawGold', 0xc9a24b, 0.94, 0.01);
+      const strawLight = getMat('strawLight', 0xdab962, 0.94, 0.01);
+      const twine = getMat('twineDark', 0x6b4b2a, 0.9, 0.02);
+      addPart(g, new THREE.BoxGeometry(0.42, 0.24, 0.28), straw, [-0.14, 0.12, 0.06]);
+      addPart(g, new THREE.BoxGeometry(0.42, 0.24, 0.28), strawLight, [0.16, 0.12, -0.14], [0, 0.18, 0]);
+      addPart(g, new THREE.BoxGeometry(0.4, 0.22, 0.26), strawLight, [-0.02, 0.34, -0.02], [0, -0.22, 0]);
+      addPart(g, new THREE.BoxGeometry(0.03, 0.25, 0.29), twine, [-0.14, 0.12, 0.06], undefined, false);
+      addPart(g, new THREE.BoxGeometry(0.03, 0.23, 0.27), twine, [-0.02, 0.34, -0.02], [0, -0.22, 0], false);
+      break;
+    }
+
+    case 'cow': {
+      // Charming low-poly dairy/pasture cow (decorative only — never blocks movement!)
+      const hideWhite = getMat('cowWhite', 0xf3f1ec, 0.88, 0.02);
+      const hidePatch = getMat('cowPatch', tintColor ?? 0x2c2520, 0.9, 0.02);
+      const snoutPink = getMat('cowSnout', 0xe2a7a2, 0.84, 0.02);
+      // Barrel torso + spotted patches
+      addPart(g, new THREE.BoxGeometry(0.32, 0.28, 0.56), hideWhite, [0, 0.38, 0]);
+      addPart(g, new THREE.BoxGeometry(0.335, 0.16, 0.2), hidePatch, [0, 0.42, -0.08], undefined, false);
+      addPart(g, new THREE.BoxGeometry(0.335, 0.14, 0.16), hidePatch, [0, 0.34, 0.15], undefined, false);
+      // Head, muzzle & little horns
+      addPart(g, new THREE.BoxGeometry(0.2, 0.2, 0.22), hideWhite, [0, 0.48, 0.36], [0.22, 0, 0]);
+      addPart(g, new THREE.BoxGeometry(0.18, 0.1, 0.1), snoutPink, [0, 0.42, 0.47], undefined, false);
+      addPart(g, new THREE.BoxGeometry(0.04, 0.08, 0.04), cream, [-0.08, 0.6, 0.32], [0, 0, 0.3], false);
+      addPart(g, new THREE.BoxGeometry(0.04, 0.08, 0.04), cream, [0.08, 0.6, 0.32], [0, 0, -0.3], false);
+      // 4 legs grounded at y=0
+      for (const [lx, lz] of [[-0.1, -0.2], [0.1, -0.2], [-0.1, 0.2], [0.1, 0.2]]) {
+        addPart(g, new THREE.BoxGeometry(0.065, 0.26, 0.065), hideWhite, [lx, 0.13, lz]);
+      }
+      break;
+    }
+
+    case 'bush_cluster': {
+      // Dry scrub / countryside vegetation tuft (low height so flames & firefighters read clearly)
+      const dryOlive = getMat('dryOlive', variant % 2 === 0 ? 0x5c6b2d : 0x7c6f2e, 0.92, 0.01);
+      const dryGold = getMat('dryGold', 0x9a8238, 0.94, 0.01);
+      addPart(g, new THREE.DodecahedronGeometry(0.18, 0), dryOlive, [-0.08, 0.14, 0.04]);
+      addPart(g, new THREE.DodecahedronGeometry(0.14, 0), dryGold, [0.12, 0.12, -0.06]);
+      addPart(g, new THREE.DodecahedronGeometry(0.12, 0), dryOlive, [0.02, 0.1, 0.14]);
+      break;
+    }
+
+    case 'water_cistern': {
+      // Blue polyethylene rural water tank / cistern with galvanized outlet valve & stand
+      const tankBlue = getMat('cisternBlue', 0x0284c7, 0.44, 0.16);
+      const tankDark = getMat('cisternDark', 0x0369a1, 0.5, 0.18);
+      addPart(g, new THREE.BoxGeometry(0.68, 0.14, 0.68), slateMetal, [0, 0.07, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.32, 0.36, 0.58, 14), tankBlue, [0, 0.43, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.28, 0.32, 0.08, 14), tankDark, [0, 0.75, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.05, 0.05, 0.22, 8), steel, [0.34, 0.24, 0], [0, 0, Math.PI / 2]);
+      addPart(g, new THREE.TorusGeometry(0.06, 0.018, 6, 10), safetyRed, [0.42, 0.28, 0]);
+      break;
+    }
+
+    case 'rural_fence': {
+      // Rustic split-rail farm wooden fence segment
+      addPart(g, new THREE.CylinderGeometry(0.04, 0.045, 0.54, 7), woodDark, [-0.36, 0.27, 0]);
+      addPart(g, new THREE.CylinderGeometry(0.04, 0.045, 0.54, 7), woodDark, [0.36, 0.27, 0]);
+      addPart(g, new THREE.BoxGeometry(0.84, 0.055, 0.045), woodWarm, [0, 0.42, 0]);
+      addPart(g, new THREE.BoxGeometry(0.84, 0.055, 0.045), woodWarm, [0, 0.22, 0]);
+      break;
+    }
   }
 
   return g;
