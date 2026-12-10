@@ -4,6 +4,8 @@ import { CommandGrade, MissionOutcome } from '../game/types';
 interface PauseModalProps {
   onResume: () => void;
   onRestart: () => void;
+  onOpenTrainingCenter: () => void;
+  onRestartTutorial: () => void;
   onReturnStation: () => void;
   onReturnTitle: () => void;
 }
@@ -11,6 +13,8 @@ interface PauseModalProps {
 export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onRestart,
+  onOpenTrainingCenter,
+  onRestartTutorial,
   onReturnStation,
   onReturnTitle,
 }) => {
@@ -19,7 +23,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="pause-title"
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4 animate-panel-in"
     >
       <div className="w-full max-w-sm bg-[#131A24] border border-slate-700 rounded-lg p-6 shadow-2xl">
         <h2
@@ -29,35 +33,49 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           Ocorrência Pausada
         </h2>
         <p className="text-sm text-slate-400 mb-6">
-          O tempo tático está suspenso. Retome o comando quando estiver pronto.
+          O tempo tático está suspenso. Retome o comando ou consulte a Central de Treinamento.
         </p>
 
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
             onClick={onResume}
-            className="w-full py-2.5 px-4 rounded-md bg-[#E5482E] hover:bg-[#DC3A20] text-white font-display text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full py-2.5 px-4 rounded-md bg-[#E5482E] hover:bg-[#DC3A20] text-white font-display text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
           >
             Continuar Ocorrência
           </button>
           <button
             type="button"
+            onClick={onOpenTrainingCenter}
+            className="w-full py-2.5 px-4 rounded-md bg-[#162332] hover:bg-[#1E3044] border border-sky-500/50 text-sky-200 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
+          >
+            Central de Treinamento
+          </button>
+          <button
+            type="button"
+            onClick={onRestartTutorial}
+            className="w-full py-2.5 px-4 rounded-md bg-[#17212E] hover:bg-[#202E40] border border-slate-700/80 text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
+          >
+            Reiniciar Tutorial Guiado
+          </button>
+          <button
+            type="button"
             onClick={onRestart}
-            className="w-full py-2.5 px-4 rounded-md bg-[#1C2532] hover:bg-[#253142] border border-slate-700 text-slate-100 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full py-2.5 px-4 rounded-md bg-[#1C2532] hover:bg-[#253142] border border-slate-700 text-slate-100 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
           >
             Reiniciar Missão
           </button>
           <button
             type="button"
             onClick={onReturnStation}
-            className="w-full py-2.5 px-4 rounded-md bg-[#17212E] hover:bg-[#202E40] border border-slate-700/80 text-slate-200 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full py-2.5 px-4 rounded-md bg-[#17212E] hover:bg-[#202E40] border border-slate-700/80 text-slate-200 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
           >
             Voltar ao Quartel
           </button>
           <button
             type="button"
             onClick={onReturnTitle}
-            className="w-full py-2 px-4 rounded-md bg-transparent hover:bg-slate-800/70 text-slate-400 hover:text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full py-2 px-4 rounded-md bg-transparent hover:bg-slate-800/70 text-slate-400 hover:text-slate-200 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
           >
             Tela Inicial
           </button>
@@ -69,6 +87,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
 interface OutcomeModalProps {
   outcome: MissionOutcome;
+  highlightStationForTutorial?: boolean;
   onPlayAgain: () => void;
   onReturnStation: () => void;
   onReturnTitle: () => void;
@@ -84,6 +103,7 @@ const GRADE_BADGE_STYLE: Record<CommandGrade, string> = {
 
 export const OutcomeModal: React.FC<OutcomeModalProps> = ({
   outcome,
+  highlightStationForTutorial,
   onPlayAgain,
   onReturnStation,
   onReturnTitle,
@@ -312,7 +332,9 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
             data-testid="return-station-btn"
             data-start="true"
             onClick={onReturnStation}
-            className="flex-1 py-3 px-5 rounded-md bg-[#E5482E] hover:bg-[#DC3A20] text-white font-display text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+            className={`flex-1 py-3 px-5 rounded-md bg-[#E5482E] hover:bg-[#DC3A20] text-white font-display text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap ${
+              highlightStationForTutorial ? 'tutorial-highlight-ring' : ''
+            }`}
           >
             Voltar ao Quartel
           </button>

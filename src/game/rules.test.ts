@@ -51,6 +51,22 @@ import {
   MISSION_SITIO_BOA_VISTA,
   MISSIONS,
 } from './missions';
+import {
+  buildSituationalPrompts,
+  evaluateFirefighterActions,
+  getFirefighterTurnBadge,
+  isHazardousDropTile,
+} from './contextualAdvisor';
+import { TRAINING_MODULES } from './trainingModules';
+import {
+  createInitialTutorialProgress,
+  evaluateTutorialEvent,
+  getContextualTutorialGuidance,
+  restartTutorial,
+  resumeTutorial,
+  skipTutorial,
+  TUTORIAL_STEPS,
+} from './tutorial';
 
 test('initial mission spawns 4 unique firefighters with 4 AP each and distinct loadouts', () => {
   const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
@@ -1452,6 +1468,163 @@ test('human 12: firefighting, water/hose logistics, and movement mechanics remai
   assert.equal(fight.ok, true);
   assert.equal(fight.state.tiles[targetTile.y][targetTile.x].fire, 0);
 });
+
+// --- UX/UI, CONTEXTUAL ADVISOR, PROGRESSIVE TUTORIAL & TRAINING CENTER TESTS ---
+
+test('ux 1: progressive tutorial advances across all 12 steps strictly on fulfilled actions and explains failures', () => {
+  let prog = createInitialTutorialProgress(true);
+  assert.equal(prog.currentStepId, 'select_firefighter');
+  assert.equal(TUTORIAL_STEPS.length, 12);
+
+  // Failed action should explain why without advancing
+  prog = evaluateTutorialEvent(prog, { kind: 'move', ok: false, reason: 'Sem PA suficientes.' });
+  assert.equal(prog.currentStepId, 'select_firefighter');
+  assert.equal(prog.lastFeedback, 'Sem PA suficientes.');
+
+  // Fulfill all 12 steps in sequence
+  const sequence: Parameters<typeof evaluateTutorialEvent>[1][] = [
+    { kind: 'select_firefighter', ok: true },
+    { kind: 'move', ok: true },
+    { kind: 'extinguisher', ok: true },
+    { kind: 'hose_line', ok: true },
+    { kind: 'hydrant_connected', ok: true },
+    { kind: 'isolate', ok: true },
+    { kind: 'inspect_victim', ok: true },
+    { kind: 'first_aid', ok: true },
+    { kind: 'carry_or_escort', ok: true },
+    { kind: 'end_turn', ok: true },
+    { kind: 'mission_completed', ok: true },
+    { kind: 'opened_station', ok: true },
+  ];
+
+  for (const evt of sequence) {
+    prog = evaluateTutorialEvent(prog, evt);
+  }
+
+  assert.equal(prog.completedAll, true);
+  assert.equal(prog.completedStepIds.length, 12);
+  assert.equal(prog.currentStepId, null);
+  assert.equal(prog.active, false);
+});
+
+test('ux 2: tutorial skip, resume without repeating completed steps, and restart work reliably', () => {
+  let prog = createInitialTutorialProgress(true);
+  prog = evaluateTutorialEvent(prog, { kind: 'select_firefighter', ok: true });
+  prog = evaluateTutorialEvent(prog, { kind: 'move', ok: true });
+  assert.equal(prog.currentStepId, 'use_extinguisher');
+
+  // Skip hides tutorial while preserving completed milestones
+  prog = skipTutorial(prog);
+  assert.equal(prog.active, false);
+  assert.equal(prog.skipped, true);
+  assert.deepEqual(prog.completedStepIds, ['select_firefighter', 'move_and_ap']);
+
+  // Resume picks up from the first incomplete step (never repeats completed steps!)
+  prog = resumeTutorial(prog);
+  assert.equal(prog.active, true);
+  assert.equal(prog.skipped, false);
+  assert.equal(prog.currentStepId, 'use_extinguisher');
+
+  // Restart resets cleanly to step 1
+  const fresh = restartTutorial();
+  assert.equal(fresh.active, true);
+  assert.equal(fresh.completedStepIds.length, 0);
+  assert.equal(fresh.currentStepId, 'select_firefighter');
+});
+
+test('ux 3: contextual tutorial guidance reads live game state and never guides unavailable actions', () => {
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  // Put tutorial on 'use_hose_line' while Beatriz (ff_4, APH — no hose!) is selected
+  let prog = createInitialTutorialProgress(true);
+  prog = evaluateTutorialEvent(prog, { kind: 'select_firefighter', ok: true });
+  prog = evaluateTutorialEvent(prog, { kind: 'move', ok: true });
+  prog = evaluateTutorialEvent(prog, { kind: 'extinguisher', ok: true });
+  assert.equal(prog.currentStepId, 'use_hose_line');
+
+  state.selectedFirefighterId = 'ff_4';
+  const guidanceBeatriz = getContextualTutorialGuidance(prog, state);
+  assert.ok(guidanceBeatriz);
+  assert.ok(
+    guidanceBeatriz!.unavailableReason?.includes('não porta mangueira'),
+    'Should warn that Beatriz has no hose instead of pointing to a missing button',
+  );
+  assert.equal(guidanceBeatriz!.highlightTarget, 'squad');
+
+  // When selected unit has 0 PA, guide redirects to another unit or End Turn
+  state.selectedFirefighterId = 'ff_1';
+  state.firefighters[0].ap = 0;
+  const guidanceNoAp = getContextualTutorialGuidance(prog, state);
+  assert.ok(guidanceNoAp?.unavailableReason?.includes('sem PA'));
+});
+
+test('ux 4: self-teaching situational prompts detect 0 PA, SCBA off in smoke, hose without supply, victim, hydrant, and doors', () => {
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  const marcos = state.firefighters[0];
+
+  // Scenario A: SCBA turned off inside smoke -> critical respiratory alert
+  marcos.pos = { x: 3, y: 2 };
+  state.tiles[2][3].smoke = 2;
+  const scba = marcos.equipment.find((e) => e.kind === 'scba')!;
+  scba.active = false;
+  let prompts = buildSituationalPrompts(state);
+  assert.ok(prompts.some((p) => p.id === 'scba_off_in_smoke' && p.severity === 'critical'));
+
+  // Scenario B: Hose carried with 0 L water in ABT -> explains why hose cannot fire
+  scba.active = true;
+  state.waterSystem.truckWaterLiters = 0;
+  prompts = buildSituationalPrompts(state);
+  assert.ok(prompts.some((p) => p.id === 'hose_no_water'));
+
+  // Scenario C: Adjacent to an unconnected hydrant -> recommends hydrant connection
+  state.waterSystem.truckWaterLiters = 1500;
+  const hyd = state.waterSystem.hydrants[0];
+  marcos.pos = { x: hyd.pos.x, y: hyd.pos.y };
+  prompts = buildSituationalPrompts(state);
+  assert.ok(prompts.some((p) => p.id === 'hydrant_connect'));
+
+  // Scenario D: 0 PA remaining -> guides player to switch firefighter or end turn
+  marcos.ap = 0;
+  prompts = buildSituationalPrompts(state);
+  assert.ok(prompts.some((p) => p.id === 'no_ap'));
+  assert.equal(getFirefighterTurnBadge(marcos).kind, 'done');
+});
+
+test('ux 5: evaluateFirefighterActions preserves all tactical actions with PA costs, disabled reasons, and hazard-drop detection', () => {
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  const marcos = state.firefighters[0];
+  const actions = evaluateFirefighterActions(state, marcos);
+  const modes = new Set(actions.map((a) => a.mode));
+
+  // Verify core actions remain accessible
+  for (const required of ['move', 'hose_line', 'hose', 'extinguisher', 'protect', 'isolate', 'door', 'breach', 'inspect', 'first_aid', 'carry', 'trade', 'support'] as const) {
+    assert.ok(modes.has(required), `Expected action ${required} to remain available`);
+  }
+
+  // Hose without line should be disabled with a clear human explanation
+  const hoseAction = actions.find((a) => a.mode === 'hose')!;
+  assert.equal(hoseAction.disabled, true);
+  assert.ok(hoseAction.disabledReason && hoseAction.disabledReason.length > 5);
+
+  // Hazard drop check detects dense smoke & active fire cleanly
+  state.tiles[2][3].smoke = 2;
+  assert.equal(isHazardousDropTile(state, { x: 3, y: 2 }), true);
+  assert.equal(isHazardousDropTile(state, { x: 1, y: 4 }), false);
+});
+
+test('ux 6: Central de Treinamento provides all 11 factual modules synced with game constants', () => {
+  assert.equal(TRAINING_MODULES.length, 11);
+  for (const mod of TRAINING_MODULES) {
+    assert.ok(mod.title.length > 0);
+    assert.ok(mod.summary.length > 20);
+    assert.ok(mod.howToUse.length >= 3, `Module ${mod.id} should have >= 3 usage entries`);
+    assert.ok(mod.limitations.length >= 2, `Module ${mod.id} should document real limitations`);
+  }
+  const classMod = TRAINING_MODULES.find((m) => m.id === 'classes_especializacoes')!;
+  assert.equal(classMod.howToUse.length, FIREFIGHTER_CLASS_LIST.length);
+  const waterMod = TRAINING_MODULES.find((m) => m.id === 'mangueiras_hidrantes')!;
+  assert.ok(waterMod.visualLegend.some((v) => v.badge.includes(String(WATER_CONFIG.truckInitialWaterLiters))));
+});
+
 
 
 

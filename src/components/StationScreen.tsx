@@ -5,6 +5,7 @@ import {
   Award,
   Check,
   Flame,
+  GraduationCap,
   Hammer,
   HeartPulse,
   Lock,
@@ -64,6 +65,7 @@ interface StationScreenProps {
   onChangeClass: (ffId: string, classId: FirefighterClassId) => void;
   onUnlockPerk: (ffId: string, perkId: FirefighterPerkId) => void;
   onRecruitKia: (ffId: string) => void;
+  onOpenTrainingCenter: () => void;
   onReturnTitle: () => void;
 }
 
@@ -106,6 +108,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
   onChangeClass,
   onUnlockPerk,
   onRecruitKia,
+  onOpenTrainingCenter,
   onReturnTitle,
 }) => {
   const [selectedMemberId, setSelectedMemberId] = useState<string>(
@@ -175,6 +178,16 @@ export const StationScreen: React.FC<StationScreenProps> = ({
           >
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Modo Rigoroso: {campaign.hardcoreMode ? 'Ativo' : 'Padrão'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="station-training-btn"
+            onClick={onOpenTrainingCenter}
+            className="px-3 py-1.5 rounded bg-[#162130] hover:bg-[#1E2E42] border border-sky-500/50 text-sky-200 font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <GraduationCap className="w-3.5 h-3.5" />
+            <span>Central de Treinamento</span>
           </button>
 
           <button

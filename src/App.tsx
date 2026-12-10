@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from './audio/soundEngine';
+import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { OutcomeModal, PauseModal } from './components/GameModals';
 import { StationScreen } from './components/StationScreen';
 import { TacticalBottomDock, TacticalOverlays, TacticalTopBar } from './components/TacticalHUD';
 import { TitleScreen } from './components/TitleScreen';
+import { TrainingCenterModal } from './components/TrainingCenterModal';
 import { SceneActionFx } from './scene3d/TacticalScene3D';
 import { TacticalViewport3D } from './scene3d/TacticalViewport3D';
 import {
@@ -40,6 +42,7 @@ import {
   treatFirefighterAtStation,
   unlockPerkForFirefighter,
 } from './game/campaign';
+import { isHazardousDropTile, PendingConfirmation } from './game/contextualAdvisor';
 import {
   createInitialMissionState,
   dismissFieldAlert,
@@ -53,6 +56,18 @@ import { posEqual } from './game/map';
 import { getMissionById, MISSION_RESIDENCIA_ALMEIDA } from './game/missions';
 import { loadMissionRecord, saveMissionVictory, SavedRecord } from './game/storage';
 import {
+  evaluateTutorialEvent,
+  getContextualTutorialGuidance,
+  loadTutorialProgress,
+  restartTutorial,
+  resumeTutorial,
+  saveTutorialProgress,
+  skipTutorial,
+  toggleTutorialMinimized,
+  TutorialEvent,
+  TutorialProgress,
+} from './game/tutorial';
+import {
   ActionMode,
   ActionResult,
   FirefighterClassId,
@@ -61,6 +76,7 @@ import {
   TacticalGameState,
   TurnEvent,
 } from './game/types';
+import { getHydrantAt, isTruckAnchorTile } from './game/water';
 
 const TURN_ANIMATION_MS = 1250;
 
@@ -68,6 +84,12 @@ function checkAutostart(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   return params.get('autostart') === '1';
+}
+
+interface PendingConfirmAction {
+  dialog: PendingConfirmation;
+  onConfirm: () => void;
+  suppressKey?: 'end_turn';
 }
 
 export function App() {
@@ -91,6 +113,17 @@ export function App() {
     'Selecione um bombeiro (1–4) e clique no mapa para movimentar ou executar ações.',
   );
 
+  // Progressive Tutorial & Training Center State (persisted independently of campaign saves)
+  const [tutorialProgress, setTutorialProgress] = useState<TutorialProgress>(() =>
+    loadTutorialProgress(),
+  );
+  const [trainingModalOpen, setTrainingModalOpen] = useState(false);
+  const [trainingModuleId, setTrainingModuleId] = useState<string | undefined>(undefined);
+
+  // High-consequence confirmation dialog state
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
+  const [suppressEndTurnConfirm, setSuppressEndTurnConfirm] = useState(false);
+
   // Visual 3D FX & turn-evolution animation state
   const [latestFx, setLatestFx] = useState<SceneActionFx | null>(null);
   const [turnAnimEvents, setTurnAnimEvents] = useState<TurnEvent[]>([]);
@@ -98,6 +131,15 @@ export function App() {
   const [isTurnAnimating, setIsTurnAnimating] = useState(false);
   const turnTimerRef = useRef<number | null>(null);
   const outcomeAppliedRef = useRef<boolean>(false);
+
+  // Persist tutorial progress on every change
+  useEffect(() => {
+    saveTutorialProgress(tutorialProgress);
+  }, [tutorialProgress]);
+
+  const recordTutorialEvent = useCallback((event: TutorialEvent, nextState?: TacticalGameState) => {
+    setTutorialProgress((prev) => evaluateTutorialEvent(prev, event, nextState));
+  }, []);
 
   // Sync body[data-state] for accessibility & deterministic state tracking
   useEffect(() => {
@@ -117,19 +159,23 @@ export function App() {
     };
   }, []);
 
-  const finalizeMissionOutcome = useCallback((evaluated: TacticalGameState) => {
-    if (outcomeAppliedRef.current) return;
-    if ((evaluated.phase === 'victory' || evaluated.phase === 'defeat') && evaluated.outcome) {
-      outcomeAppliedRef.current = true;
-      if (evaluated.phase === 'victory') {
-        soundEngine.play('victory');
-        setRecord(saveMissionVictory(evaluated.mission.id, evaluated.outcome));
-      } else {
-        soundEngine.play('defeat');
+  const finalizeMissionOutcome = useCallback(
+    (evaluated: TacticalGameState) => {
+      if (outcomeAppliedRef.current) return;
+      if ((evaluated.phase === 'victory' || evaluated.phase === 'defeat') && evaluated.outcome) {
+        outcomeAppliedRef.current = true;
+        if (evaluated.phase === 'victory') {
+          soundEngine.play('victory');
+          setRecord(saveMissionVictory(evaluated.mission.id, evaluated.outcome));
+        } else {
+          soundEngine.play('defeat');
+        }
+        setCampaign((prev) => applyMissionOutcomeToCampaign(prev, evaluated));
+        recordTutorialEvent({ kind: 'mission_completed', ok: true }, evaluated);
       }
-      setCampaign((prev) => applyMissionOutcomeToCampaign(prev, evaluated));
-    }
-  }, []);
+    },
+    [recordTutorialEvent],
+  );
 
   const pushFx = useCallback(
     (kind: SceneActionFx['kind'], from: GridPos, to: GridPos, durationMs = 480) => {
@@ -139,7 +185,7 @@ export function App() {
     [],
   );
 
-  const startMission = useCallback(
+  const executeStartMission = useCallback(
     (missionIdOverride?: string) => {
       if (turnTimerRef.current !== null) {
         window.clearTimeout(turnTimerRef.current);
@@ -155,10 +201,12 @@ export function App() {
       setTurnAnimNonce(0);
       setLatestFx(null);
       setShowLogDrawer(false);
+      setPendingConfirm(null);
+      setSuppressEndTurnConfirm(false);
       const fresh = createInitialMissionState(blueprint, 'playing', campaign);
       setGameState(fresh);
       setFeedbackText(
-        `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição pronta. Divida equipes (Alfa/Bravo), isole riscos e inicie o salvamento.`,
+        `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição pronta. Selecione um bombeiro e clique no mapa para agir.`,
       );
       soundEngine.play('select');
       if (document.activeElement instanceof HTMLElement) {
@@ -168,6 +216,58 @@ export function App() {
     [activeMissionId, campaign],
   );
 
+  const startMission = useCallback(
+    (missionIdOverride?: string, skipConfirm = false) => {
+      const isActiveInProgress =
+        !skipConfirm &&
+        !missionIdOverride &&
+        gameState.phase === 'playing' &&
+        (gameState.turn > 1 || gameState.firefighters.some((f) => f.ap < f.maxAp));
+
+      if (isActiveInProgress) {
+        setPendingConfirm({
+          dialog: {
+            id: 'restart_mission',
+            title: 'Reiniciar ocorrência?',
+            message: `Você está no Turno ${String(gameState.turn).padStart(2, '0')} de ${gameState.mission.title}.`,
+            consequence: 'Todo o progresso tático desta ocorrência será perdido e recomeçará do Turno 01.',
+            confirmLabel: 'Reiniciar Missão',
+            severity: 'warning',
+          },
+          onConfirm: () => executeStartMission(),
+        });
+        return;
+      }
+      executeStartMission(missionIdOverride);
+    },
+    [gameState.phase, gameState.turn, gameState.mission.title, gameState.firefighters, executeStartMission],
+  );
+
+  const handleStartGuidedMission = useCallback(() => {
+    setTrainingModalOpen(false);
+    setTutorialProgress((prev) => resumeTutorial(prev));
+    executeStartMission(MISSION_RESIDENCIA_ALMEIDA.config.id);
+  }, [executeStartMission]);
+
+  const handleRestartTutorial = useCallback(() => {
+    setTrainingModalOpen(false);
+    setTutorialProgress(restartTutorial());
+    executeStartMission(MISSION_RESIDENCIA_ALMEIDA.config.id);
+  }, [executeStartMission]);
+
+  const handleSkipTutorial = useCallback(() => {
+    setTutorialProgress((prev) => skipTutorial(prev));
+    setFeedbackText(
+      'Tutorial ocultado. Você pode reativá-lo ou consultar as regras na Central de Treinamento a qualquer momento.',
+    );
+  }, []);
+
+  const handleOpenTrainingCenter = useCallback((moduleId?: string) => {
+    setTrainingModuleId(moduleId);
+    setTrainingModalOpen(true);
+    soundEngine.play('select');
+  }, []);
+
   const openStation = useCallback(() => {
     if (turnTimerRef.current !== null) {
       window.clearTimeout(turnTimerRef.current);
@@ -175,9 +275,11 @@ export function App() {
     }
     setIsTurnAnimating(false);
     setShowLogDrawer(false);
+    setPendingConfirm(null);
     soundEngine.play('select');
+    recordTutorialEvent({ kind: 'opened_station', ok: true });
     setGameState((prev) => ({ ...prev, phase: 'station' }));
-  }, []);
+  }, [recordTutorialEvent]);
 
   const returnToTitle = useCallback(() => {
     if (turnTimerRef.current !== null) {
@@ -185,6 +287,7 @@ export function App() {
       turnTimerRef.current = null;
     }
     setIsTurnAnimating(false);
+    setPendingConfirm(null);
     const blueprint = getMissionById(activeMissionId);
     setGameState(createInitialMissionState(blueprint, 'title', campaign));
   }, [activeMissionId, campaign]);
@@ -218,32 +321,38 @@ export function App() {
     [pushFx, finalizeMissionOutcome],
   );
 
-  const handleSelectFirefighter = useCallback((id: string) => {
-    soundEngine.play('select');
-    setGameState((prev) => {
-      const ff = prev.firefighters.find((f) => f.id === id);
-      if (ff) {
-        setFeedbackText(
-          `${ff.name} (${ff.squad === 'bravo' ? 'Eq. Bravo' : 'Eq. Alfa'} · ${ff.ap}/${ff.maxAp} PA · ${ff.archetype ?? ff.specialtyLabel}).`,
-        );
+  const handleSelectFirefighter = useCallback(
+    (id: string) => {
+      soundEngine.play('select');
+      setGameState((prev) => {
+        const ff = prev.firefighters.find((f) => f.id === id);
+        if (ff) {
+          setFeedbackText(
+            `${ff.name} (${ff.squad === 'bravo' ? 'Eq. Bravo' : 'Eq. Alfa'} · ${ff.ap}/${ff.maxAp} PA · ${ff.archetype ?? ff.specialtyLabel}).`,
+          );
+        }
+        return selectFirefighter(prev, id);
+      });
+      if (id !== gameState.selectedFirefighterId) {
+        recordTutorialEvent({ kind: 'select_firefighter', ok: true });
       }
-      return selectFirefighter(prev, id);
-    });
-  }, []);
+    },
+    [gameState.selectedFirefighterId, recordTutorialEvent],
+  );
 
   const handleSelectMode = useCallback((mode: ActionMode) => {
     soundEngine.play('select');
     setGameState((prev) => setActionMode(prev, mode));
     const hints: Record<ActionMode, string> = {
       move: 'Clique em uma célula destacada em azul para deslocar o bombeiro.',
-      hose: 'Clique em um foco de incêndio ou brasa em linha reta (requer linha de mangueira pressurizada).',
-      hose_line: 'Clique na Viatura ABT ou em um Hidrante destacado para acoplar/estender linha de mangueira (máx. 8 células).',
+      hose: 'Clique em um foco de incêndio ou brasa em linha reta (requer linha pressurizada).',
+      hose_line: 'Clique na Viatura ABT ou em um Hidrante destacado para conectar ou estender linha (máx. 8 células).',
       truck_pos: 'Clique na faixa viária destacada em âmbar (coluna esquerda) para reposicionar a Viatura ABT-04 (0 PA).',
       extinguisher: 'Clique em um foco adjacente ou na sua própria célula para usar o extintor (independente de água).',
       protect: 'Clique em uma célula ou passagem adjacente para criar linha de contenção úmida (bloqueia avanço do fogo).',
       isolate: 'Clique em quadro elétrico, registro de gás ou inflamável adjacente/local para isolar o risco.',
       door: 'Clique no cômodo através de uma porta ou janela adjacente para abrir ou fechar.',
-      breach: 'Clique em uma porta trancada, janela, parede interna ou escombros adjacentes.',
+      breach: 'Clique em uma porta trancada, janela, parede interna, escombros ou vítima presa.',
       inspect: 'Clique em um ponto suspeito (?) ou cômodo adjacente para investigar.',
       thermal: 'Clique na posição atual ou direção adjacente para varredura térmica através da fumaça.',
       first_aid: 'Clique em uma vítima revelada ou colega ferido adjacente para triagem e atendimento APH.',
@@ -254,46 +363,20 @@ export function App() {
     setFeedbackText(hints[mode]);
   }, []);
 
-  const handleTileClick = useCallback(
-    (pos: GridPos) => {
-      if (gameState.phase !== 'playing' || isTurnAnimating) return;
-      if (gameState.activeMode === 'truck_pos') {
-        const res = performPositionTruck(gameState, pos);
-        applyActionResult(res, gameState.waterSystem.truckPos, 'support');
-        if (res.ok) {
-          setGameState((prev) => setActionMode(prev, 'move'));
-        }
-        return;
-      }
-
+  const executeTileAction = useCallback(
+    (pos: GridPos, modeOverride?: ActionMode) => {
+      const activeMode = modeOverride ?? gameState.activeMode;
       const selectedFf = getSelectedFirefighter(gameState);
       if (!selectedFf) return;
 
-      // In Move mode, clicking directly on another operational firefighter selects them quickly
-      if (gameState.activeMode === 'move') {
-        const clickedFf = gameState.firefighters.find(
-          (f) => posEqual(f.pos, pos) && f.id !== selectedFf.id && f.status !== 'incapacitated',
-        );
-        if (clickedFf) {
-          handleSelectFirefighter(clickedFf.id);
-          return;
-        }
-        // Clicking directly on a revealed victim inspects their progressive status & available actions
-        const clickedVictim = gameState.pois.find(
-          (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && !p.carriedBy && posEqual(p.pos, pos),
-        );
-        if (clickedVictim) {
-          setGameState((prev) => setInspectedTile(prev, pos));
-          setFeedbackText(`Vítima selecionada: ${clickedVictim.name}. Confira o painel à direita para triagem e ações.`);
-          soundEngine.play('select');
-          return;
-        }
-      }
+      const prevHydrantsConnected = gameState.waterSystem.hydrants.filter((h) => h.connected).length;
+      const prevRescued = gameState.pois.filter((p) => p.kind === 'victim' && p.rescued).length;
+      const prevRevealed = gameState.pois.filter((p) => p.revealed).length;
 
       let res: ActionResult;
       let fxKind: SceneActionFx['kind'] | undefined;
 
-      switch (gameState.activeMode) {
+      switch (activeMode) {
         case 'move':
           res = performMove(gameState, selectedFf.id, pos);
           break;
@@ -348,9 +431,11 @@ export function App() {
           res = performSupport(gameState, selectedFf.id, pos);
           fxKind = 'support';
           break;
+        default:
+          return;
       }
 
-      if (res.ok && (gameState.activeMode === 'inspect' || gameState.activeMode === 'first_aid')) {
+      if (res.ok && (activeMode === 'inspect' || activeMode === 'first_aid')) {
         const hasVictimAtPos = res.state.pois.some(
           (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && posEqual(p.pos, pos),
         );
@@ -360,8 +445,130 @@ export function App() {
       }
 
       applyActionResult(res, selectedFf.pos, fxKind);
+
+      // Emit real tutorial progress events matching verified game state transitions
+      if (!res.ok) {
+        recordTutorialEvent({ kind: 'move', ok: false, reason: res.message });
+        return;
+      }
+
+      const nextHydrantsConnected = res.state.waterSystem.hydrants.filter((h) => h.connected).length;
+      const nextRescued = res.state.pois.filter((p) => p.kind === 'victim' && p.rescued).length;
+      const nextRevealed = res.state.pois.filter((p) => p.revealed).length;
+
+      if (activeMode === 'move') {
+        recordTutorialEvent({ kind: 'move', ok: true }, res.state);
+        if (nextRevealed > prevRevealed) {
+          recordTutorialEvent({ kind: 'inspect_victim', ok: true }, res.state);
+        }
+      } else if (activeMode === 'extinguisher') {
+        recordTutorialEvent({ kind: 'extinguisher', ok: true }, res.state);
+      } else if (activeMode === 'hose_line') {
+        recordTutorialEvent({ kind: 'hose_line', ok: true }, res.state);
+        if (nextHydrantsConnected > prevHydrantsConnected) {
+          recordTutorialEvent({ kind: 'hydrant_connected', ok: true }, res.state);
+        }
+      } else if (activeMode === 'hose') {
+        recordTutorialEvent({ kind: 'hose', ok: true }, res.state);
+      } else if (activeMode === 'isolate') {
+        recordTutorialEvent({ kind: 'isolate', ok: true }, res.state);
+      } else if (activeMode === 'protect') {
+        recordTutorialEvent({ kind: 'protect', ok: true }, res.state);
+      } else if (activeMode === 'inspect') {
+        recordTutorialEvent({ kind: 'inspect_victim', ok: true }, res.state);
+      } else if (activeMode === 'thermal') {
+        recordTutorialEvent({ kind: 'thermal_victim', ok: true }, res.state);
+      } else if (activeMode === 'first_aid') {
+        recordTutorialEvent({ kind: 'first_aid', ok: true }, res.state);
+      } else if (activeMode === 'carry') {
+        recordTutorialEvent({ kind: 'carry_or_escort', ok: true }, res.state);
+      }
+
+      if (nextRescued > prevRescued) {
+        recordTutorialEvent({ kind: 'victim_rescued', ok: true }, res.state);
+      }
     },
-    [gameState, isTurnAnimating, handleSelectFirefighter, applyActionResult],
+    [gameState, applyActionResult, recordTutorialEvent],
+  );
+
+  const handleTileClick = useCallback(
+    (pos: GridPos) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      if (gameState.activeMode === 'truck_pos') {
+        const res = performPositionTruck(gameState, pos);
+        applyActionResult(res, gameState.waterSystem.truckPos, 'support');
+        if (res.ok) {
+          setGameState((prev) => setActionMode(prev, 'move'));
+        }
+        return;
+      }
+
+      const selectedFf = getSelectedFirefighter(gameState);
+      if (!selectedFf) return;
+
+      // In Move mode, clicking directly on an interactive entity selects or inspects it smoothly
+      if (gameState.activeMode === 'move') {
+        const clickedFf = gameState.firefighters.find(
+          (f) => posEqual(f.pos, pos) && f.id !== selectedFf.id && f.status !== 'incapacitated',
+        );
+        if (clickedFf) {
+          handleSelectFirefighter(clickedFf.id);
+          return;
+        }
+        const clickedVictim = gameState.pois.find(
+          (p) => p.kind === 'victim' && p.revealed && !p.rescued && !p.lost && !p.carriedBy && posEqual(p.pos, pos),
+        );
+        if (clickedVictim) {
+          setGameState((prev) => setInspectedTile(prev, pos));
+          setFeedbackText(`Vítima selecionada: ${clickedVictim.name}. Confira as ações compatíveis no painel contextual.`);
+          soundEngine.play('select');
+          return;
+        }
+        const clickedHydrant = getHydrantAt(gameState, pos);
+        if (clickedHydrant && posEqual(pos, clickedHydrant.pos) && !posEqual(selectedFf.pos, pos)) {
+          // If hydrant tile is occupied or player wants hydrant actions, inspect it while keeping move intuitive
+          const tileWalkable = !gameState.tiles[pos.y]?.[pos.x]?.rubble;
+          if (!tileWalkable || (selectedFf.ap <= 0)) {
+            setGameState((prev) => setInspectedTile(prev, pos));
+            setFeedbackText(`${clickedHydrant.name} inspecionado. Use Linha/Hidrante [H] próximo a ele para conectar.`);
+            soundEngine.play('select');
+            return;
+          }
+        }
+        if (isTruckAnchorTile(gameState, pos) && posEqual(pos, gameState.waterSystem.truckPos)) {
+          setGameState((prev) => setInspectedTile(prev, pos));
+          setFeedbackText('Viatura ABT-04 selecionada. Confira reservatório e ações de mangueira/reabastecimento.');
+          soundEngine.play('select');
+          return;
+        }
+      }
+
+      // Confirmation check: dropping a carried/escorted victim inside active fire/dense smoke/gas!
+      if (
+        gameState.activeMode === 'carry' &&
+        (selectedFf.carryingId || selectedFf.escortingVictimId) &&
+        posEqual(selectedFf.pos, pos) &&
+        isHazardousDropTile(gameState, pos)
+      ) {
+        setPendingConfirm({
+          dialog: {
+            id: 'drop_victim_hazard',
+            title: 'Deixar vítima em área de risco?',
+            message:
+              'Este setor possui fogo ativo, fumaça densa, gás ou risco elétrico.',
+            consequence:
+              'Abandonar uma vítima em ambiente perigoso agrava rapidamente sua condição clínica e reduz a avaliação operacional.',
+            confirmLabel: 'Confirmar e deixar aqui',
+            severity: 'danger',
+          },
+          onConfirm: () => executeTileAction(pos, 'carry'),
+        });
+        return;
+      }
+
+      executeTileAction(pos);
+    },
+    [gameState, isTurnAnimating, handleSelectFirefighter, applyActionResult, executeTileAction],
   );
 
   const handleTileRightClick = useCallback((pos: GridPos) => {
@@ -382,7 +589,10 @@ export function App() {
     if (!ff) return;
     const res = performRefillTruckFromHydrant(gameState, ff.id);
     applyActionResult(res, ff.pos, 'water');
-  }, [gameState, isTurnAnimating, applyActionResult]);
+    if (res.ok) {
+      recordTutorialEvent({ kind: 'truck_refilled', ok: true }, res.state);
+    }
+  }, [gameState, isTurnAnimating, applyActionResult, recordTutorialEvent]);
 
   const handleDisconnectHose = useCallback(() => {
     if (gameState.phase !== 'playing' || isTurnAnimating) return;
@@ -403,7 +613,10 @@ export function App() {
     if (!ff) return;
     const res = toggleScba(gameState, ff.id);
     applyActionResult(res, ff.pos);
-  }, [gameState, isTurnAnimating, applyActionResult]);
+    if (res.ok) {
+      recordTutorialEvent({ kind: 'toggle_scba', ok: true }, res.state);
+    }
+  }, [gameState, isTurnAnimating, applyActionResult, recordTutorialEvent]);
 
   const handleToggleSquad = useCallback(() => {
     if (gameState.phase !== 'playing' || isTurnAnimating) return;
@@ -424,7 +637,7 @@ export function App() {
     setGameState((prev) => dismissFieldAlert(prev));
   }, []);
 
-  const handleEndTurn = useCallback(() => {
+  const executeEndTurn = useCallback(() => {
     if (gameState.phase !== 'playing' || isTurnAnimating) return;
 
     soundEngine.play('turn_end');
@@ -451,12 +664,56 @@ export function App() {
       setFeedbackText(`Turno ${nextState.turn} iniciado. Ambiente estabilizado neste ciclo.`);
     }
 
+    recordTutorialEvent({ kind: 'end_turn', ok: true }, nextState);
     finalizeMissionOutcome(nextState);
 
     turnTimerRef.current = window.setTimeout(() => {
       setIsTurnAnimating(false);
     }, TURN_ANIMATION_MS);
-  }, [gameState, isTurnAnimating, finalizeMissionOutcome]);
+  }, [gameState, isTurnAnimating, recordTutorialEvent, finalizeMissionOutcome]);
+
+  const handleEndTurn = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const totalRemainingAp = gameState.firefighters.reduce(
+      (sum, ff) => sum + (ff.status === 'incapacitated' ? 0 : ff.ap),
+      0,
+    );
+    const onEndTurnTutorialStep =
+      tutorialProgress.active && tutorialProgress.currentStepId === 'end_turn';
+
+    if (totalRemainingAp >= 4 && !suppressEndTurnConfirm && !onEndTurnTutorialStep) {
+      setPendingConfirm({
+        dialog: {
+          id: 'end_turn_unused_ap',
+          title: 'Encerrar turno com PA disponíveis?',
+          message: `A guarnição ainda possui ${totalRemainingAp} Pontos de Ação não utilizados neste turno.`,
+          consequence:
+            'Encerrar agora fará chamas, fumaça, calor e vítimas evoluírem antes de toda a equipe agir.',
+          confirmLabel: 'Encerrar Turno Mesmo Assim',
+          severity: 'warning',
+          allowSuppressForMission: true,
+        },
+        suppressKey: 'end_turn',
+        onConfirm: executeEndTurn,
+      });
+      return;
+    }
+
+    executeEndTurn();
+  }, [
+    gameState.phase,
+    gameState.firefighters,
+    isTurnAnimating,
+    suppressEndTurnConfirm,
+    tutorialProgress.active,
+    tutorialProgress.currentStepId,
+    executeEndTurn,
+  ]);
+
+  const handleNotifyDisabledAction = useCallback((reason: string) => {
+    soundEngine.play('error');
+    setFeedbackText(`Indisponível: ${reason}`);
+  }, []);
 
   // Station HQ Campaign Handlers
   const handleToggleHardcore = useCallback(() => {
@@ -495,10 +752,26 @@ export function App() {
       if (e.repeat) return;
       const key = e.key.toLowerCase();
 
+      if (trainingModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setTrainingModalOpen(false);
+        }
+        return;
+      }
+
+      if (pendingConfirm) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setPendingConfirm(null);
+        }
+        return;
+      }
+
       if (gameState.phase === 'title') {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          startMission();
+          startMission(undefined, true);
         }
         return;
       }
@@ -579,6 +852,8 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    trainingModalOpen,
+    pendingConfirm,
     gameState.phase,
     gameState.firefighters,
     isTurnAnimating,
@@ -605,6 +880,11 @@ export function App() {
   const showTacticalHud = !isTitle && !isStation;
   const victimCount = gameState.pois.filter((p) => p.kind === 'victim').length;
 
+  const tutorialGuidance = useMemo(
+    () => (showTacticalHud ? getContextualTutorialGuidance(tutorialProgress, gameState) : null),
+    [showTacticalHud, tutorialProgress, gameState],
+  );
+
   return (
     <div className="relative w-full h-full bg-[#0D1218] overflow-hidden select-none flex flex-col">
       {showTacticalHud && (
@@ -613,8 +893,10 @@ export function App() {
           muted={muted}
           isTurnAnimating={isTurnAnimating}
           showLogDrawer={showLogDrawer}
+          tutorialActive={Boolean(tutorialGuidance)}
           onCallReinforcement={handleCallReinforcement}
           onTogglePositionTruck={handleTogglePositionTruck}
+          onOpenTrainingCenter={() => handleOpenTrainingCenter(tutorialGuidance?.step.moduleId)}
           onToggleMute={handleToggleMute}
           onTogglePause={handleTogglePause}
           onRestart={() => startMission()}
@@ -641,10 +923,19 @@ export function App() {
             state={gameState}
             isTurnAnimating={isTurnAnimating}
             showLogDrawer={showLogDrawer}
+            tutorialProgress={tutorialProgress}
+            tutorialGuidance={tutorialGuidance}
             onToggleLogDrawer={() => setShowLogDrawer((v) => !v)}
             onCloseInspector={() => setGameState((prev) => setInspectedTile(prev, null))}
             onDismissFieldAlert={handleDismissFieldAlert}
             onSelectMode={handleSelectMode}
+            onRefillTruck={handleRefillTruck}
+            onResupply={handleResupply}
+            onSkipTutorial={handleSkipTutorial}
+            onToggleTutorialMinimize={() =>
+              setTutorialProgress((prev) => toggleTutorialMinimized(prev))
+            }
+            onOpenTrainingModule={(moduleId) => handleOpenTrainingCenter(moduleId)}
           />
         )}
       </div>
@@ -656,8 +947,11 @@ export function App() {
           record={record}
           victimCount={victimCount}
           campaignDay={campaign.day}
-          onStart={() => startMission()}
+          tutorialProgress={tutorialProgress}
+          onStart={() => startMission(undefined, true)}
+          onStartGuided={handleStartGuidedMission}
           onOpenStation={openStation}
+          onOpenTrainingCenter={() => handleOpenTrainingCenter()}
         />
       )}
 
@@ -666,25 +960,28 @@ export function App() {
         <StationScreen
           campaign={campaign}
           activeMissionId={activeMissionId}
-          onDispatchMission={(id) => startMission(id)}
+          onDispatchMission={(id) => startMission(id, true)}
           onToggleHardcore={handleToggleHardcore}
           onTreat={handleTreat}
           onTrain={handleTrain}
           onChangeClass={handleChangeClass}
           onUnlockPerk={handleUnlockPerk}
           onRecruitKia={handleRecruitKia}
+          onOpenTrainingCenter={() => handleOpenTrainingCenter()}
           onReturnTitle={returnToTitle}
         />
       )}
 
-      {/* Bottom Unified Command Dock */}
+      {/* Bottom Adaptive Command Dock */}
       {showTacticalHud && (
         <TacticalBottomDock
           state={gameState}
           isTurnAnimating={isTurnAnimating}
           feedbackText={feedbackText}
+          tutorialGuidance={tutorialGuidance}
           onSelectFirefighter={handleSelectFirefighter}
           onSelectMode={handleSelectMode}
+          onNotifyDisabledAction={handleNotifyDisabledAction}
           onResupply={handleResupply}
           onRefillTruck={handleRefillTruck}
           onDisconnectHose={handleDisconnectHose}
@@ -698,7 +995,12 @@ export function App() {
       {gameState.phase === 'paused' && (
         <PauseModal
           onResume={handleTogglePause}
-          onRestart={() => startMission()}
+          onRestart={() => startMission(undefined, true)}
+          onOpenTrainingCenter={() => {
+            handleTogglePause();
+            handleOpenTrainingCenter(tutorialGuidance?.step.moduleId);
+          }}
+          onRestartTutorial={handleRestartTutorial}
           onReturnStation={openStation}
           onReturnTitle={returnToTitle}
         />
@@ -708,9 +1010,39 @@ export function App() {
       {(gameState.phase === 'victory' || gameState.phase === 'defeat') && gameState.outcome && (
         <OutcomeModal
           outcome={gameState.outcome}
-          onPlayAgain={() => startMission()}
+          highlightStationForTutorial={
+            tutorialProgress.active && tutorialProgress.currentStepId === 'campaign_report'
+          }
+          onPlayAgain={() => startMission(undefined, true)}
           onReturnStation={openStation}
           onReturnTitle={returnToTitle}
+        />
+      )}
+
+      {/* Interactive Training Center Modal ("Central de Treinamento") */}
+      {trainingModalOpen && (
+        <TrainingCenterModal
+          initialModuleId={trainingModuleId}
+          tutorialProgress={tutorialProgress}
+          onClose={() => setTrainingModalOpen(false)}
+          onStartGuidedMission={handleStartGuidedMission}
+          onRestartTutorial={handleRestartTutorial}
+        />
+      )}
+
+      {/* Confirmation Dialog for High-Consequence / Irreversible Actions */}
+      {pendingConfirm && (
+        <ConfirmActionDialog
+          confirmation={pendingConfirm.dialog}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={(suppress) => {
+            if (suppress && pendingConfirm.suppressKey === 'end_turn') {
+              setSuppressEndTurnConfirm(true);
+            }
+            const action = pendingConfirm.onConfirm;
+            setPendingConfirm(null);
+            action();
+          }}
         />
       )}
     </div>

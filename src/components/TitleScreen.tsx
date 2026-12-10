@@ -1,6 +1,8 @@
 import React from 'react';
+import { GraduationCap } from 'lucide-react';
 import { MISSIONS } from '../game/missions';
 import { SavedRecord } from '../game/storage';
+import { TUTORIAL_STEPS, TutorialProgress } from '../game/tutorial';
 import { MissionConfig } from '../game/types';
 
 interface TitleScreenProps {
@@ -8,8 +10,11 @@ interface TitleScreenProps {
   record: SavedRecord;
   victimCount: number;
   campaignDay: number;
+  tutorialProgress: TutorialProgress;
   onStart: () => void;
+  onStartGuided: () => void;
   onOpenStation: () => void;
+  onOpenTrainingCenter: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -17,9 +22,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   record,
   victimCount,
   campaignDay,
+  tutorialProgress,
   onStart,
+  onStartGuided,
   onOpenStation,
+  onOpenTrainingCenter,
 }) => {
+  const completedTutorialSteps = tutorialProgress.completedStepIds.length;
+  const tutorialInProgress =
+    completedTutorialSteps > 0 && !tutorialProgress.completedAll;
+
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none">
       {/* Asymmetric dark gradient scrim over left third so typography stays ultra-legible over live 3D cutaway */}
@@ -29,7 +41,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       />
 
       {/* Main Left-Third Command Lockup */}
-      <main className="relative z-10 flex-1 flex items-center px-6 sm:px-10 md:px-14 lg:px-16">
+      <main className="relative z-10 flex-1 flex items-center px-5 sm:px-10 md:px-14 lg:px-16 overflow-y-auto py-6">
         <div className="w-full max-w-md pointer-events-auto">
           {/* Bespoke SVG Command Crest + Title Emblem */}
           <div className="flex items-center gap-4 mb-5">
@@ -71,7 +83,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
 
           {/* Concise Mission Dispatch Card */}
-          <div className="bg-[#121821]/95 border border-slate-700/70 rounded-lg p-5 mb-6">
+          <div className="bg-[#121821]/95 border border-slate-700/70 rounded-lg p-5 mb-5">
             <div className="flex items-baseline justify-between gap-3 mb-2">
               <h2 className="font-display text-2xl font-bold tracking-tight text-slate-100">
                 {mission.title}
@@ -116,32 +128,59 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             )}
           </div>
 
-          {/* Primary Start CTA + Quartel Campaign HQ CTA */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <button
-              type="button"
-              data-start="true"
-              onClick={onStart}
-              className="px-6 py-3.5 rounded-lg bg-[#E5482E] hover:bg-[#DC3A20] active:scale-[0.99] text-white font-display text-xl font-bold tracking-wide transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
-            >
-              Iniciar Ocorrência
-            </button>
-            <button
-              type="button"
-              data-testid="open-station-btn"
-              onClick={onOpenStation}
-              className="px-5 py-3.5 rounded-lg bg-[#16202C] hover:bg-[#1E2B3B] border border-slate-600/90 text-slate-100 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Quartel &amp; Ocorrências
-            </button>
+          {/* Primary Actions: Start / Guided Operation + Quartel + Training Center */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <button
+                type="button"
+                data-start="true"
+                onClick={onStart}
+                className="flex-1 px-5 py-3.5 rounded-lg bg-[#E5482E] hover:bg-[#DC3A20] active:scale-[0.99] text-white font-display text-xl font-bold tracking-wide transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
+              >
+                Iniciar Ocorrência
+              </button>
+              <button
+                type="button"
+                data-testid="open-station-btn"
+                onClick={onOpenStation}
+                className="px-5 py-3.5 rounded-lg bg-[#16202C] hover:bg-[#1E2B3B] border border-slate-600/90 text-slate-100 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Quartel &amp; Ocorrências
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                data-testid="open-training-center-btn"
+                onClick={onOpenTrainingCenter}
+                className="flex-1 px-4 py-2.5 rounded-lg bg-[#131D29]/95 hover:bg-[#1B2838] border border-sky-500/45 text-sky-200 text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
+              >
+                <GraduationCap className="w-4 h-4 shrink-0" />
+                <span>Central de Treinamento</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="start-guided-btn"
+                onClick={onStartGuided}
+                className="px-4 py-2.5 rounded-lg bg-[#131D29]/95 hover:bg-[#1B2838] border border-slate-700 text-slate-200 hover:text-white text-sm font-medium transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
+              >
+                {tutorialProgress.completedAll
+                  ? 'Repetir Operação Guiada'
+                  : tutorialInProgress
+                    ? `Continuar Guia (${completedTutorialSteps}/${TUTORIAL_STEPS.length})`
+                    : 'Operação Guiada'}
+              </button>
+            </div>
           </div>
         </div>
       </main>
 
       {/* Flat Borderless Control Hints in Safe Bottom Margin */}
-      <footer className="relative z-10 px-6 sm:px-10 md:px-14 lg:px-16 pb-5 pt-2">
+      <footer className="relative z-10 px-5 sm:px-10 md:px-14 lg:px-16 pb-4 pt-2">
         <p className="text-xs text-slate-400 tracking-wide">
-          Clique para mover/agir · Arraste dir. gira câmera 3D · Scroll zoom · V 3D/Topo · 1–5 Bombeiros · Espaço Turno
+          Clique para mover/agir · Botão dir. inspeciona/gira 3D · Scroll zoom · V 3D/Topo · 1–5 Bombeiros · Espaço Turno
         </p>
       </footer>
     </div>
