@@ -26,7 +26,6 @@ import {
 } from './humanFactors';
 import { createReinforcementFirefighter } from './missions';
 import { pushRadioMessage, pushTraceDecision } from './operations';
-import { pushRadioMessage, pushTraceDecision } from './operations';
 import {
   ActionMode,
   ActionResult,
