@@ -739,6 +739,176 @@ export interface PreparationSummary {
   preRequestedSupports: string[];
 }
 
+/* =========================================================================
+   FASE 2: COMANDO OPERACIONAL, ORDENS, PRIORIDADES E CONSCIÊNCIA SITUACIONAL
+   ========================================================================= */
+
+export type OperationalOrderKind =
+  | 'avancar'
+  | 'investigar'
+  | 'combater_incendio'
+  | 'ventilar'
+  | 'resgatar_vitima'
+  | 'isolar_risco'
+  | 'montar_linha'
+  | 'proteger_exposicao'
+  | 'recuar_evacuar'
+  | 'aguardar';
+
+export type OrderScope = 'individual' | 'alfa' | 'bravo' | 'all';
+
+export type OperationalOrderStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'completed'
+  | 'blocked'
+  | 'cancelled';
+
+export type OperationalPriorityId =
+  | 'salvamento_vitimas'
+  | 'protecao_equipe'
+  | 'contencao_propagacao'
+  | 'protecao_vizinhos'
+  | 'controle_riscos';
+
+export type InformationCertainty =
+  | 'confirmada'
+  | 'relatada'
+  | 'observada'
+  | 'suspeita'
+  | 'nao_investigada';
+
+export type TimelineEventCategory =
+  | 'chegada'
+  | 'foco_identificado'
+  | 'vitima_localizada'
+  | 'ordem_iniciada'
+  | 'ordem_concluida'
+  | 'propagacao'
+  | 'acidente_ferimento'
+  | 'colapso'
+  | 'reforco'
+  | 'incendio_controlado'
+  | 'encerramento';
+
+export interface OperationalOrder {
+  id: string;
+  kind: OperationalOrderKind;
+  label: string;
+  scope: OrderScope;
+  groupId?: string;
+  assigneeId: string;
+  assigneeCallsign: string;
+  squad: SquadGroup;
+  targetPos?: GridPos;
+  targetRoomId?: string;
+  targetLabel?: string;
+  note?: string;
+  status: OperationalOrderStatus;
+  statusReason?: string;
+  issuedTurn: number;
+  updatedTurn: number;
+  completedTurn?: number;
+  alignedPriority?: OperationalPriorityId;
+  stepsExecuted: number;
+}
+
+export interface OperationalTimelineEntry {
+  id: string;
+  turn: number;
+  timestamp: string;
+  category: TimelineEventCategory;
+  title: string;
+  detail: string;
+  severity: 'info' | 'warning' | 'critical';
+  actor?: string;
+  pos?: GridPos;
+  dedupeKey: string;
+}
+
+export interface SituationalIntelItem {
+  id: string;
+  certainty: InformationCertainty;
+  category: 'setor' | 'vitima' | 'risco' | 'fogo' | 'relato';
+  title: string;
+  detail: string;
+  pos?: GridPos;
+  source?: string;
+}
+
+export interface SituationalAwarenessSnapshot {
+  observada: SituationalIntelItem[];
+  relatada: SituationalIntelItem[];
+  confirmada: SituationalIntelItem[];
+  suspeita: SituationalIntelItem[];
+  nao_investigada: SituationalIntelItem[];
+  exploredRoomCount: number;
+  totalInteriorRoomCount: number;
+}
+
+export interface CommandCenterState {
+  orders: OperationalOrder[];
+  priorities: OperationalPriorityId[];
+  timeline: OperationalTimelineEntry[];
+  orderSeq: number;
+  firstFireIdentified: boolean;
+  fireControlRecorded: boolean;
+  /** Real count of actions/orders aligned vs. misaligned with declared priorities */
+  priorityAlignedActions: number;
+  priorityDecisionsCount: number;
+}
+
+export interface PriorityEvaluationItem {
+  priorityId: OperationalPriorityId;
+  label: string;
+  outcome: 'atendida' | 'parcial' | 'comprometida';
+  evidence: string;
+}
+
+export interface PostOperationCommandEvaluation {
+  victimsLocated: number;
+  victimsRescued: number;
+  victimsTotal: number;
+  victimsLost: number;
+  firefightersInjured: number;
+  firefightersIncapacitated: number;
+  structuralDamagePct: number;
+  structuralIntegrityPct: number;
+  neighborApplicable: boolean;
+  neighborStatus: 'preservado' | 'atingido' | 'nao_aplicavel';
+  resourcesConsumed: {
+    waterLiters: number;
+    hoseLinesEstablished: number;
+    refillsCount: number;
+    waterSourcesUsed: string[];
+    supportsRequested: string[];
+    supportsArrived: string[];
+    extinguisherUses: number;
+    thermalScans: number;
+    hazardsIsolated: number;
+  };
+  operationDurationTurns: number;
+  operationDurationMinutes: number;
+  prioritiesDeclared: OperationalPriorityId[];
+  priorityEvaluations: PriorityEvaluationItem[];
+  ordersSummary: {
+    totalIssued: number;
+    completed: number;
+    inProgress: number;
+    blocked: number;
+    cancelled: number;
+    collectiveOrders: number;
+  };
+  keyDecisions: string[];
+  criticalOccurrences: string[];
+  objectivesMet: string[];
+  objectivesUnmet: string[];
+  decisionQualityVerdict: string;
+  strengths: string[];
+  improvements: string[];
+  timeline: OperationalTimelineEntry[];
+}
+
 export interface OperationsState {
   dispatch: DispatchReport;
   preparation: PreparationSummary;
@@ -752,6 +922,8 @@ export interface OperationsState {
   policePerimeterActive?: boolean;
   utilityPowerCutActive?: boolean;
   tankerReserveTurns?: number;
+  /** Fase 2: Central de Comando, Ordens, Prioridades e Histórico Operacional */
+  command?: CommandCenterState;
 }
 
 export interface OperationTraceabilityReport {
@@ -801,6 +973,8 @@ export interface MissionOutcome {
   waterReport?: WaterSupplyTelemetry;
   humanReport?: HumanConsequencesReport;
   traceabilityReport?: OperationTraceabilityReport;
+  /** Fase 2: Avaliação Pós-Operação Detalhada de Comando */
+  commandEvaluation?: PostOperationCommandEvaluation;
   decisionsSummary: string[];
 }
 

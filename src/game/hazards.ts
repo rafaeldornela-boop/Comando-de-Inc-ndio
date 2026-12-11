@@ -15,6 +15,7 @@ import { Firefighter, PointOfInterest, TacticalGameState, TurnEvent } from './ty
 export function simulateHazardsTurn(
   state: TacticalGameState,
   envEvents: TurnEvent[] = [],
+  preFireTiles?: TacticalGameState['tiles'],
 ): {
   state: TacticalGameState;
   events: TurnEvent[];
@@ -100,6 +101,15 @@ export function simulateHazardsTurn(
   }
 
   for (const ff of firefighters) {
+    if (ff.status === 'incapacitated') {
+      ff.operationalCondition = 'incapacitado';
+      ff.ap = 0;
+      ff.maxAp = 0;
+      ff.usedSupportThisTurn = false;
+      ff.usedHazBonusThisTurn = false;
+      continue;
+    }
+
     const tile = state.tiles[ff.pos.y][ff.pos.x];
     const inSafe = isSafeZoneTile(state, ff.pos) || tile.roomType === 'exterior';
 
@@ -200,8 +210,14 @@ export function simulateHazardsTurn(
       });
     }
 
-    // 2. Heat & direct fire exposure (cooled/protected floor halves radiant heat from adjacent flames)
-    const onCooledFloor = (tile.cooledTurns ?? 0) > 0 || (tile.protectedTurns ?? 0) > 0;
+    // 2. Heat & direct fire exposure (cooled/protected floor halves radiant heat from adjacent flames,
+    // honoring 1-turn cooling/protection that was active before end-of-fire-phase decrement)
+    const prevTile = preFireTiles?.[ff.pos.y]?.[ff.pos.x];
+    const onCooledFloor =
+      (tile.cooledTurns ?? 0) > 0 ||
+      (tile.protectedTurns ?? 0) > 0 ||
+      (tile.fire === 0 &&
+        ((prevTile?.cooledTurns ?? 0) > 0 || (prevTile?.protectedTurns ?? 0) > 0));
     if (tile.fire >= 1) {
       const heatAdd = tile.fire === 1 ? 22 : tile.fire === 2 ? 38 : 55;
       const burnDmg = tile.fire === 1 ? 14 : tile.fire === 2 ? 26 : 42;
@@ -254,16 +270,22 @@ export function simulateHazardsTurn(
 
     // 3. Update Firefighter Status, 5-State Operational Condition & Reset AP for next turn
     if (ff.health <= 0) {
-      const wasOperational = ff.status !== 'incapacitated';
       ff.status = 'incapacitated';
       ff.operationalCondition = 'incapacitado';
       ff.ap = 0;
       ff.maxAp = 0;
-      if (ff.carryingId && ff.carryingKind === 'victim') {
-        const carriedPoi = pois.find((p) => p.id === ff.carryingId);
-        if (carriedPoi) {
-          carriedPoi.carriedBy = null;
-          carriedPoi.pos = { ...ff.pos };
+      if (ff.carryingId) {
+        if (ff.carryingKind === 'victim') {
+          const carriedPoi = pois.find((p) => p.id === ff.carryingId);
+          if (carriedPoi) {
+            carriedPoi.carriedBy = null;
+            carriedPoi.pos = { ...ff.pos };
+          }
+        } else if (ff.carryingKind === 'firefighter') {
+          const carriedFf = firefighters.find((f) => f.id === ff.carryingId);
+          if (carriedFf) {
+            carriedFf.pos = { ...ff.pos };
+          }
         }
         ff.carryingId = null;
         ff.carryingKind = null;
@@ -273,17 +295,15 @@ export function simulateHazardsTurn(
         if (escorted) escorted.escortedBy = null;
         ff.escortingVictimId = null;
       }
-      if (wasOperational) {
-        seq += 1;
-        events.push({
-          id: `h${state.turn}_${seq}`,
-          kind: 'firefighter_down',
-          pos: { ...ff.pos },
-          label: `${ff.callsign} INCAPACITADO!`,
-          detail: `${ff.name} perdeu consciência e precisa ser socorrido por um colega!`,
-          severity: 'critical',
-        });
-      }
+      seq += 1;
+      events.push({
+        id: `h${state.turn}_${seq}`,
+        kind: 'firefighter_down',
+        pos: { ...ff.pos },
+        label: `${ff.callsign} INCAPACITADO!`,
+        detail: `${ff.name} perdeu consciência e precisa ser socorrido por um colega!`,
+        severity: 'critical',
+      });
     } else if (ff.health <= 45 || ff.exhaustion >= 80) {
       ff.status = 'injured';
       ff.operationalCondition = computeFirefighterOperationalCondition(ff);

@@ -186,6 +186,9 @@ export function computeHosePath(
   if (!inBounds(state, source.x, source.y) || !inBounds(state, target.x, target.y)) {
     return null;
   }
+  if (state.tiles[source.y][source.x].rubble) {
+    return null;
+  }
   if (posEqual(source, target)) {
     return [{ ...source }];
   }
@@ -421,42 +424,47 @@ export function simulateWaterSystemTurn(
   // Reset turn flow allowance
   ws.flowUsedThisTurn = {};
 
-  // Auto-refill ABT truck from any hydrant actively supplying it
+  // Auto-refill ABT truck from any hydrant actively supplying it (verify unobstructed supply route first!)
   const supplyingHydrant = ws.hydrants.find((h) => h.connected && h.supplyingTruck && h.operational);
-  if (supplyingHydrant && ws.truckWaterLiters < ws.truckMaxWaterLiters) {
-    const prevWater = ws.truckWaterLiters;
-    ws.truckWaterLiters = Math.min(
-      ws.truckMaxWaterLiters,
-      ws.truckWaterLiters + WATER_CONFIG.hydrantAutoRefillPerTurnLiters,
-    );
-    const added = ws.truckWaterLiters - prevWater;
-    if (added > 0) {
-      ws.telemetry.refillsCount += 1;
-      if (!ws.telemetry.sourcesUsed.includes(supplyingHydrant.name)) {
-        ws.telemetry.sourcesUsed.push(supplyingHydrant.name);
-      }
+  if (supplyingHydrant) {
+    if (!canHydrantSupplyTruck(state, supplyingHydrant)) {
+      supplyingHydrant.supplyingTruck = false;
+      ws.telemetry.supplyInterruptions += 1;
       events.push({
-        id: `water_refill_${state.turn}_${++evCounter}`,
-        kind: 'water_refill',
-        pos: { ...ws.truckPos },
-        label: `+${added}L ABT`,
-        detail: `${supplyingHydrant.name} reabasteceu a viatura ABT (${ws.truckWaterLiters}/${ws.truckMaxWaterLiters} L).`,
-        severity: 'info',
+        id: `supply_disc_${state.turn}_${++evCounter}`,
+        kind: 'hose_disconnected',
+        pos: { ...supplyingHydrant.pos },
+        label: 'Adutora interrompida!',
+        detail: `Linha adutora entre ${supplyingHydrant.name} e a ABT-04 foi bloqueada ou desconectada — restabeleça o abastecimento.`,
+        severity: 'warning',
       });
-
-      // Restore truck lines that were waiting on empty tank
-      for (const line of ws.hoseLines) {
-        if (line.sourceKind === 'truck' && line.status === 'no_water') {
-          line.status = 'connected';
-          line.statusReason = undefined;
+    } else if (ws.truckWaterLiters < ws.truckMaxWaterLiters) {
+      const prevWater = ws.truckWaterLiters;
+      ws.truckWaterLiters = Math.min(
+        ws.truckMaxWaterLiters,
+        ws.truckWaterLiters + WATER_CONFIG.hydrantAutoRefillPerTurnLiters,
+      );
+      const added = ws.truckWaterLiters - prevWater;
+      if (added > 0) {
+        ws.telemetry.refillsCount += 1;
+        if (!ws.telemetry.sourcesUsed.includes(supplyingHydrant.name)) {
+          ws.telemetry.sourcesUsed.push(supplyingHydrant.name);
         }
+        events.push({
+          id: `water_refill_${state.turn}_${++evCounter}`,
+          kind: 'water_refill',
+          pos: { ...ws.truckPos },
+          label: `+${added}L ABT`,
+          detail: `${supplyingHydrant.name} reabasteceu a viatura ABT (${ws.truckWaterLiters}/${ws.truckMaxWaterLiters} L).`,
+          severity: 'info',
+        });
       }
     }
   }
 
-  // Check active hose lines for fire Nv.3 / rubble damage or severed passages along their path
+  // Check active and dry (no_water) hose lines for fire Nv.3 / rubble damage or severed passages BEFORE restoring dry lines
   for (const line of ws.hoseLines) {
-    if (line.status !== 'connected') continue;
+    if (line.status !== 'connected' && line.status !== 'no_water') continue;
     const ff = state.firefighters.find((f) => f.id === line.firefighterId);
 
     let damagedAt: GridPos | null = null;
@@ -518,6 +526,16 @@ export function simulateWaterSystemTurn(
           detail: `Mangueira de ${ff.callsign} perdeu passagem contínua — reconecte com "Linha [H]".`,
           severity: 'warning',
         });
+      }
+    }
+  }
+
+  // Restore intact truck lines that were waiting on an empty tank once ABT has water again
+  if (ws.truckWaterLiters > 0) {
+    for (const line of ws.hoseLines) {
+      if (line.sourceKind === 'truck' && line.status === 'no_water') {
+        line.status = 'connected';
+        line.statusReason = undefined;
       }
     }
   }

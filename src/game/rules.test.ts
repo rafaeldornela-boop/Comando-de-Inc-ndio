@@ -33,6 +33,7 @@ import {
   TRUCK_SOURCE_ID,
   WATER_CONFIG,
 } from './water';
+import { simulateFireAndSmokeTurn } from './fire';
 import { simulateHazardsTurn } from './hazards';
 import {
   applyMissionOutcomeToCampaign,
@@ -44,6 +45,20 @@ import {
   unlockPerkForFirefighter,
 } from './campaign';
 import { canUnlockSkill, FIREFIGHTER_CLASS_LIST } from './classes';
+import {
+  buildPostOperationCommandEvaluation,
+  buildSituationalAwarenessSnapshot,
+  cancelOperationalOrder,
+  getCommandCenterSummary,
+  getPriorityRankedOrderKinds,
+  getTileCertainty,
+  issueOperationalOrder,
+  ORDER_KIND_LIST,
+  setOperationalPriorities,
+  syncCommandAfterTurn,
+  updateOperationalOrder,
+} from './command';
+import { executeOperationalOrderStep } from './commandExecution';
 import { countActiveFires, createInitialMissionState, endPlayerTurn, evaluateMissionOutcome } from './engine';
 import {
   computeFirefighterOperationalCondition,
@@ -2341,15 +2356,19 @@ test('sim2 7: regression for duplicate advanceOperationsTurn — ambulance recov
     'Safe zone (-20) + Ambulance (-15) must reduce exhaustion from 50 to exactly 15 (not 0)',
   );
 
-  // Turn 3 -> 4: Caminhão-Pipa arrives! Transfers +1200 L once + 1st reserve tick (+300 L -> capped at 1500 L) and decrements reserve from 2 -> 1!
+  // Turn 3 -> 4: Caminhão-Pipa arrives! Transfers strictly +1200 L once (0 -> 1200 L) and arms 2 FOLLOWING reserve turns (NOT burned on arrival turn!)
   state.waterSystem.truckWaterLiters = 0;
   state = endPlayerTurn(state);
   assert.equal(state.operations!.supports.caminhao_pipa.status, 'on_scene');
-  assert.equal(state.waterSystem.truckWaterLiters, 1500);
+  assert.equal(
+    state.waterSystem.truckWaterLiters,
+    1200,
+    'Tanker arrival must transfer +1200 L without burning a subsequent +300 L tick on the same turn',
+  );
   assert.equal(
     state.operations!.tankerReserveTurns,
-    1,
-    'Tanker reserve must tick down strictly once on arrival turn (2 -> 1, not 2 -> 0)',
+    2,
+    'Tanker must preserve both auxiliary reserve turns for the 2 turns following arrival',
   );
   assert.equal(
     getFirefighterHoseLine(state, 'ff_1')!.status,
@@ -2357,15 +2376,27 @@ test('sim2 7: regression for duplicate advanceOperationsTurn — ambulance recov
     'Tanker refill must restore no_water ABT hose lines back to connected',
   );
 
-  // Drain ABT to 500 L and advance 1 more turn -> remaining 1 reserve turn adds strictly +300 L (500 -> 800, NOT 1100!)
+  // Drain ABT to 500 L and advance 2 turns -> each following turn adds strictly +300 L (500 -> 800 -> 1100)
   state.waterSystem.truckWaterLiters = 500;
   state = endPlayerTurn(state);
   assert.equal(
     state.waterSystem.truckWaterLiters,
     800,
-    'Tanker auxiliary reserve must refill strictly +300 L once per turn (500 -> 800)',
+    'Tanker auxiliary reserve turn 1 must refill strictly +300 L (500 -> 800)',
+  );
+  assert.equal(state.operations!.tankerReserveTurns, 1);
+
+  state = endPlayerTurn(state);
+  assert.equal(
+    state.waterSystem.truckWaterLiters,
+    1100,
+    'Tanker auxiliary reserve turn 2 must refill strictly +300 L (800 -> 1100)',
   );
   assert.equal(state.operations!.tankerReserveTurns, 0);
+
+  // One more turn after reserve expires adds 0 L
+  state = endPlayerTurn(state);
+  assert.equal(state.waterSystem.truckWaterLiters, 1100);
 });
 
 test('sim2 8: emergent environmental & operational events record in scenario history and radio without duplication', () => {
@@ -2422,6 +2453,725 @@ test('sim2 9: integrated simulation is strictly deterministic for identical init
 
   assert.equal(JSON.stringify(runA), JSON.stringify(runB), 'Identical inputs must produce byte-identical simulation state');
 });
+
+/* =========================================================================
+   FASE 2: COMANDO OPERACIONAL, ORDENS, PRIORIDADES E CONSCIÊNCIA SITUACIONAL
+   ========================================================================= */
+
+test('cmd 1: operational orders strictly obey AP, equipment, water supply, obstacles, and incapacitated rules', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  // Verify all 10 required order kinds exist
+  assert.equal(ORDER_KIND_LIST.length, 10);
+
+  // 1. Firefighter without hose (ff_2 Helena, Busca/Resgate) CANNOT be issued 'montar_linha'
+  const badHoseOrder = issueOperationalOrder(state, {
+    kind: 'montar_linha',
+    scope: 'individual',
+    assigneeId: 'ff_2',
+  });
+  assert.equal(badHoseOrder.ok, false, 'Must reject montar_linha for firefighter without hose');
+
+  // 2. Incapacitated firefighter cannot receive orders
+  const downState = structuredClone(state);
+  downState.firefighters[0].status = 'incapacitated';
+  const badDownOrder = issueOperationalOrder(downState, {
+    kind: 'avancar',
+    scope: 'individual',
+    assigneeId: 'ff_1',
+    targetPos: { x: 2, y: 5 },
+  });
+  assert.equal(badDownOrder.ok, false, 'Incapacitated firefighter must not accept orders');
+
+  // 3. Valid order 'montar_linha' for Marcos (ff_1, has hose) executes 1 real step, spends 1 PA, and completes!
+  const hoseOrderRes = issueOperationalOrder(state, {
+    kind: 'montar_linha',
+    scope: 'individual',
+    assigneeId: 'ff_1',
+  });
+  assert.equal(hoseOrderRes.ok, true);
+  state = hoseOrderRes.state;
+  const orderId = state.operations!.command!.orders[0].id;
+  const apBefore = state.firefighters[0].ap;
+
+  const execRes = executeOperationalOrderStep(state, orderId);
+  assert.equal(execRes.ok, true, `Expected hose line setup to succeed: ${execRes.message}`);
+  state = execRes.state;
+  assert.equal(state.firefighters[0].ap, apBefore - 1, 'Order step must spend real AP');
+  assert.equal(getFirefighterHoseLine(state, 'ff_1')?.status, 'connected', 'Real hose line must be connected');
+  assert.equal(
+    state.operations!.command!.orders.find((o) => o.id === orderId)?.status,
+    'completed',
+    'Order must transition automatically to completed once real condition is met',
+  );
+
+  // 4. Attempting to execute an order when firefighter has 0 PA must FAIL and mark order blocked (never bypass AP!)
+  state.firefighters[0].ap = 0;
+  const zeroApOrder = issueOperationalOrder(state, {
+    kind: 'avancar',
+    scope: 'individual',
+    assigneeId: 'ff_1',
+    targetPos: { x: 2, y: 5 },
+  });
+  assert.equal(zeroApOrder.ok, true);
+  state = zeroApOrder.state;
+  const moveOrdId = state.operations!.command!.orders[0].id;
+  const blockedRes = executeOperationalOrderStep(state, moveOrdId);
+  assert.equal(blockedRes.ok, false, 'Executing order with 0 PA must fail');
+  assert.equal(
+    blockedRes.state.operations!.command!.orders.find((o) => o.id === moveOrdId)?.status,
+    'blocked',
+    'Failed step must mark order blocked with real reason',
+  );
+});
+
+test('cmd 2: collective orders (Alfa/Bravo/All), modification, and cancellation work cleanly with radio & timeline', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Issue collective order to Equipe Alfa (ff_1 + ff_2)
+  const colRes = issueOperationalOrder(state, {
+    kind: 'avancar',
+    scope: 'alfa',
+    targetPos: { x: 2, y: 5 },
+  });
+  assert.equal(colRes.ok, true);
+  state = colRes.state;
+
+  const alfaOrders = state.operations!.command!.orders.filter((o) => o.scope === 'alfa');
+  assert.equal(alfaOrders.length, 2, 'Collective order to Equipe Alfa must assign both Alfa firefighters');
+  assert.ok(alfaOrders[0].groupId && alfaOrders[0].groupId === alfaOrders[1].groupId);
+
+  // Modify first order when situation changes -> switch to 'aguardar'
+  const modRes = updateOperationalOrder(state, alfaOrders[0].id, { kind: 'aguardar' });
+  assert.equal(modRes.ok, true);
+  state = modRes.state;
+  assert.equal(
+    state.operations!.command!.orders.find((o) => o.id === alfaOrders[0].id)?.kind,
+    'aguardar',
+  );
+
+  // Cancel second order cleanly
+  const cancelRes = cancelOperationalOrder(state, alfaOrders[1].id);
+  assert.equal(cancelRes.ok, true);
+  state = cancelRes.state;
+  assert.equal(
+    state.operations!.command!.orders.find((o) => o.id === alfaOrders[1].id)?.status,
+    'cancelled',
+  );
+
+  // Timeline must record order issuance
+  assert.ok(
+    state.operations!.command!.timeline.some((t) => t.category === 'ordem_iniciada'),
+    'Timeline must capture issued operational orders',
+  );
+});
+
+test('cmd 3: contextual operational radio reflects REAL simulation events (hose ready, victim found, heat, rubble, low air, neighbor fire) with zero duplicates', () => {
+  let state = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
+
+  // 1. Establishing hose line produces contextual crew radio "Linha pressurizada e pronta"
+  const hoseRes = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID);
+  assert.equal(hoseRes.ok, true);
+  state = hoseRes.state;
+  assert.ok(
+    state.operations!.radioMessages.some((m) => m.text.includes('Linha pressurizada e pronta')),
+    'Pressurized hose line must emit contextual radio callout',
+  );
+
+  // 2. Discovering a victim produces contextual radio "Comandante, encontramos uma vítima em ..."
+  const victim = state.pois.find((p) => p.kind === 'victim')!;
+  victim.revealed = false;
+  state.firefighters[1].pos = { x: victim.pos.x - 1, y: victim.pos.y };
+  state.firefighters[1].ap = 4;
+  // Ensure open passage between ff_2 and victim
+  const edgeBetween = state.edges[edgeKey(state.firefighters[1].pos, victim.pos)];
+  if (edgeBetween) edgeBetween.kind = 'open';
+  const inspRes = performInspect(state, 'ff_2', victim.pos);
+  assert.equal(inspRes.ok, true);
+  state = inspRes.state;
+  assert.ok(
+    state.operations!.radioMessages.some((m) => m.text.includes('encontramos uma vítima')),
+    'Revealing victim must trigger contextual crew radio call',
+  );
+
+  // 3. Real turn events (rubble collapse, neighbor spread, low EPR air, high heat) emit exact contextual radio calls without duplicates
+  state.firefighters[0].pos = { x: 4, y: 4 };
+  state.firefighters[0].air = 22;
+  state.firefighters[0].heat = 78;
+  const syntheticRealEvents = [
+    {
+      id: 'ev_rub',
+      kind: 'rubble_fall' as const,
+      pos: { x: 5, y: 4 },
+      label: 'Desabamento',
+      detail: 'Viga cedeu no corredor.',
+      severity: 'critical' as const,
+    },
+    {
+      id: 'ev_nbr',
+      kind: 'neighbor_spread' as const,
+      pos: { x: 9, y: 4 },
+      label: 'Imóvel Vizinho',
+      detail: 'Chamas atingiram a divisa leste.',
+      severity: 'critical' as const,
+    },
+  ];
+  state = syncCommandAfterTurn(state, syntheticRealEvents);
+  // Run a second time on same turn to verify strict deduplication!
+  state = syncCommandAfterTurn(state, syntheticRealEvents);
+
+  const texts = state.operations!.radioMessages.map((m) => m.text);
+  assert.ok(texts.some((t) => t.includes('Acesso bloqueado por desabamento')));
+  assert.ok(texts.some((t) => t.includes('Fogo avançando para o imóvel vizinho')));
+  assert.ok(texts.some((t) => t.includes('Reserva de ar baixa')));
+  assert.ok(texts.some((t) => t.includes('Temperatura muito elevada neste ambiente')));
+
+  const sigs = state.operations!.radioMessages.map((m) => `${m.turn}|${m.sender}|${m.text}`);
+  assert.equal(new Set(sigs).size, sigs.length, 'Contextual radio must never duplicate messages');
+});
+
+test('cmd 4: incomplete information strictly classifies 5 epistemic states and never leaks unperceived rooms or hidden victims', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // At Turn 1 outside on the street: deep interior rooms & hidden victims are unperceived
+  const initialSnap = buildSituationalAwarenessSnapshot(state);
+  assert.ok(initialSnap.suspeita.length > 0, 'Unconfirmed dispatch claims must appear under suspeita');
+  assert.ok(initialSnap.nao_investigada.length > 0, 'Unexplored interior rooms must appear under nao_investigada');
+  assert.equal(
+    initialSnap.observada.some((i) => i.category === 'vitima'),
+    false,
+    'Hidden unrevealed victims must NEVER leak into observada',
+  );
+  assert.equal(
+    initialSnap.relatada.some((i) => i.category === 'vitima'),
+    false,
+    'Hidden unrevealed victims must NEVER leak into relatada',
+  );
+
+  // Tile certainty check on unexplored interior tile vs visible street tile
+  assert.equal(getTileCertainty(state, state.firefighters[0].pos), 'observada');
+  const unexploredInterior = { x: 8, y: 6 };
+  state.tiles[unexploredInterior.y][unexploredInterior.x].visible = false;
+  state.tiles[unexploredInterior.y][unexploredInterior.x].explored = false;
+  state.tiles[unexploredInterior.y][unexploredInterior.x].thermalRevealed = false;
+  assert.equal(getTileCertainty(state, unexploredInterior), 'nao_investigada');
+
+  // After thermal scan (without direct LOS), tile/victim becomes 'relatada' (NOT observada!)
+  state.tiles[unexploredInterior.y][unexploredInterior.x].thermalRevealed = true;
+  assert.equal(getTileCertainty(state, unexploredInterior), 'relatada');
+
+  const hiddenVictim = state.pois.find((p) => p.kind === 'victim')!;
+  hiddenVictim.thermalIdentified = true;
+  hiddenVictim.revealed = false;
+  const afterThermalSnap = buildSituationalAwarenessSnapshot(state);
+  assert.ok(
+    afterThermalSnap.relatada.some((i) => i.category === 'vitima'),
+    'Thermally detected victim must classify as relatada (reported via thermal camera)',
+  );
+});
+
+test('cmd 5: operational timeline records chronological real milestones without duplicates or contradictions', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Initial arrival recorded
+  assert.ok(
+    state.operations!.command!.timeline.some((e) => e.category === 'chegada'),
+    'Initial crew arrival must be recorded in timeline',
+  );
+
+  // Request support -> logged
+  state = performRequestSupport(state, 'ambulancia').state;
+  assert.ok(
+    state.operations!.command!.timeline.some((e) => e.category === 'reforco' && e.title.includes('solicitado')),
+  );
+
+  // Issue & complete order -> logged
+  state = issueOperationalOrder(state, {
+    kind: 'montar_linha',
+    scope: 'individual',
+    assigneeId: 'ff_1',
+  }).state;
+  const ordId = state.operations!.command!.orders[0].id;
+  state = executeOperationalOrderStep(state, ordId).state;
+
+  // Advance 2 turns so ambulance arrives
+  state = endPlayerTurn(state);
+  state = endPlayerTurn(state);
+
+  const timeline = state.operations!.command!.timeline;
+  assert.ok(timeline.some((e) => e.category === 'ordem_iniciada'));
+  assert.ok(timeline.some((e) => e.category === 'ordem_concluida'));
+  assert.ok(timeline.some((e) => e.category === 'reforco' && e.title.includes('no local')));
+
+  // Chronological order (non-decreasing turn) and strictly unique dedupeKeys
+  for (let i = 1; i < timeline.length; i++) {
+    assert.ok(
+      timeline[i].turn >= timeline[i - 1].turn,
+      `Timeline must be chronologically ordered (${timeline[i - 1].turn} <= ${timeline[i].turn})`,
+    );
+  }
+  const dedupeKeys = timeline.map((t) => t.dedupeKey);
+  assert.equal(new Set(dedupeKeys).size, dedupeKeys.length, 'Timeline must never duplicate milestones');
+});
+
+test('cmd 6: operational priorities reorganize recommended orders and drive qualitative command coherence evaluation', () => {
+  let state = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
+
+  // Switch priorities to Neighbor Protection + Hazard Control
+  const prioRes = setOperationalPriorities(state, ['protecao_vizinhos', 'controle_riscos']);
+  assert.equal(prioRes.ok, true);
+  state = prioRes.state;
+
+  const ranked = getPriorityRankedOrderKinds(state.operations!.command!.priorities);
+  assert.equal(
+    ranked[0],
+    'proteger_exposicao',
+    'When protecao_vizinhos is 1st priority, proteger_exposicao must be ranked first',
+  );
+
+  const summary = getCommandCenterSummary(state);
+  assert.deepEqual(summary.priorities, ['protecao_vizinhos', 'controle_riscos']);
+
+  // If neighbor IS damaged, priority 'protecao_vizinhos' must evaluate as 'comprometida'
+  state.neighborDamaged = true;
+  const evalDamaged = buildPostOperationCommandEvaluation(state, 'victory', 'Fogo extinto.');
+  const nbrEval = evalDamaged.priorityEvaluations.find((p) => p.priorityId === 'protecao_vizinhos')!;
+  assert.equal(nbrEval.outcome, 'comprometida');
+
+  // If neighbor is preserved, priority 'protecao_vizinhos' evaluates as 'atendida'
+  state.neighborDamaged = false;
+  const evalPreserved = buildPostOperationCommandEvaluation(state, 'victory', 'Fogo extinto.');
+  const nbrEvalOk = evalPreserved.priorityEvaluations.find((p) => p.priorityId === 'protecao_vizinhos')!;
+  assert.equal(nbrEvalOk.outcome, 'atendida');
+});
+
+test('cmd 7: post-operation command evaluation accurately reports victims, injuries, damage, neighbor, resources, duration, objectives, and qualitative verdict', () => {
+  let state = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
+
+  // Issue and complete a hose order, consume water, isolate a hazard, rescue all victims & extinguish all fires
+  state = setOperationalPriorities(state, ['salvamento_vitimas', 'protecao_vizinhos', 'protecao_equipe']).state;
+  state = issueOperationalOrder(state, {
+    kind: 'montar_linha',
+    scope: 'individual',
+    assigneeId: 'ff_1',
+  }).state;
+  const ordId = state.operations!.command!.orders[0].id;
+  state = executeOperationalOrderStep(state, ordId).state;
+  state = performRequestSupport(state, 'ambulancia').state;
+
+  // Simulate mission completion cleanly
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+    }
+  }
+  for (const p of state.pois) {
+    if (p.kind === 'victim') {
+      p.revealed = true;
+      p.rescued = true;
+    }
+  }
+  state.hazardsIsolated = 2;
+  state.waterSystem.telemetry.totalWaterUsedLiters = 450;
+
+  const finalState = evaluateMissionOutcome(state);
+  assert.equal(finalState.phase, 'victory');
+  const ce = finalState.outcome!.commandEvaluation!;
+  assert.ok(ce, 'MissionOutcome must include detailed commandEvaluation');
+  assert.equal(ce.victimsRescued, ce.victimsTotal);
+  assert.equal(ce.victimsLocated, ce.victimsTotal);
+  assert.equal(ce.victimsLost, 0);
+  assert.equal(ce.firefightersIncapacitated, 0);
+  assert.equal(ce.neighborStatus, 'preservado');
+  assert.equal(ce.resourcesConsumed.waterLiters, 450);
+  assert.ok(ce.resourcesConsumed.supportsRequested.includes('Ambulância'));
+  assert.equal(ce.ordersSummary.totalIssued, 1);
+  assert.equal(ce.ordersSummary.completed, 1);
+  assert.ok(ce.operationDurationTurns >= 1 && ce.operationDurationMinutes >= 2);
+  assert.ok(ce.objectivesMet.length >= 3);
+  assert.equal(ce.objectivesUnmet.length, 0);
+  assert.ok(ce.decisionQualityVerdict.length > 20, 'Must produce qualitative verdict text');
+  assert.ok(ce.timeline.some((t) => t.category === 'encerramento'), 'Closure milestone must appear in post-op timeline');
+});
+
+test('cmd 8: command center summary exposes live operational status, logistics, and critical alerts accurately', () => {
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  state.waterSystem.truckWaterLiters = 200; // <= 25% -> low water alert
+  state.firefighters[0].air = 20; // <= 30% -> critical EPR alert
+  state.structuralIntegrity = 6; // <= 55% -> structure alert
+
+  const summary = getCommandCenterSummary(state);
+  assert.equal(summary.crew.length, 4);
+  assert.ok(summary.alerts.some((a) => a.id === 'alert_water_low'));
+  assert.ok(summary.alerts.some((a) => a.id === 'alert_ff_air_ff_1'));
+  assert.ok(summary.alerts.some((a) => a.id === 'alert_structure'));
+  assert.ok(summary.crew[0].equipmentShort.length > 0);
+});
+
+// =========================================================================
+// FASE 1.1: AUDITORIA, REGRESSÃO E CONSOLIDAÇÃO DA SIMULAÇÃO INTEGRADA
+// =========================================================================
+
+test('audit11 1: gas explosion & flashover are blocked by intact walls and non-combustibles, breach cracked walls, and propagate interior ventilation', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Clear all existing fires/gas/smoke so we isolate a deterministic gas explosion
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+      state.tiles[y][x].smoke = 0;
+      state.tiles[y][x].gas = 0;
+    }
+  }
+
+  // Find an interior wall edge between two interior tiles
+  const wallEdge = Object.values(state.edges).find(
+    (e) =>
+      e.kind === 'wall' &&
+      !e.isExterior &&
+      state.tiles[e.a.y][e.a.x].roomType !== 'exterior' &&
+      state.tiles[e.b.y][e.b.x].roomType !== 'exterior',
+  )!;
+  assert.ok(wallEdge, 'Expected an interior wall edge');
+
+  const srcPos = wallEdge.a;
+  const behindWallPos = wallEdge.b;
+
+  // Case A: Intact wall (wallDamage = 0 -> cracks to 1 on blast, still NOT breached!) blocks fire into behindWallPos
+  wallEdge.wallDamage = 0;
+  state.tiles[srcPos.y][srcPos.x].gas = 2;
+  state.tiles[srcPos.y][srcPos.x].fire = 1;
+  state.tiles[behindWallPos.y][behindWallPos.x].combustible = 'high';
+  state.tiles[behindWallPos.y][behindWallPos.x].fire = 0;
+
+  const afterIntact = simulateFireAndSmokeTurn(state);
+  assert.equal(afterIntact.state.edges[wallEdge.key].wallDamage, 1, 'Intact wall should crack to damage 1');
+  assert.equal(
+    afterIntact.state.tiles[behindWallPos.y][behindWallPos.x].fire,
+    0,
+    'Gas explosion must NOT ignite rooms behind an intact (merely cracked) wall',
+  );
+
+  // Case B: Already cracked wall (wallDamage = 1 -> ruptures to 2!) propagates blast into combustible tile & shares ventilation
+  const crackedState = structuredClone(state);
+  crackedState.edges[wallEdge.key].wallDamage = 1;
+  crackedState.tiles[srcPos.y][srcPos.x].gas = 2;
+  crackedState.tiles[srcPos.y][srcPos.x].fire = 1;
+  crackedState.tiles[behindWallPos.y][behindWallPos.x].combustible = 'high';
+  crackedState.tiles[behindWallPos.y][behindWallPos.x].fire = 0;
+
+  const afterBreach = simulateFireAndSmokeTurn(crackedState);
+  assert.equal(afterBreach.state.edges[wallEdge.key].wallDamage, 2, 'Cracked wall must rupture on explosion');
+  assert.ok(
+    afterBreach.state.tiles[behindWallPos.y][behindWallPos.x].fire >= 2,
+    'Once wall ruptures, explosion must propagate fire into adjacent combustible tile',
+  );
+  assert.ok(
+    afterBreach.events.some((e) => e.kind === 'structure_damage' && e.severity === 'critical'),
+    'Wall rupture during gas explosion must emit critical structure_damage event',
+  );
+
+  // Case C: Non-combustible tile (combustible === 'none') does not catch fire even through ruptured wall
+  const nonCombState = structuredClone(state);
+  nonCombState.edges[wallEdge.key].wallDamage = 1;
+  nonCombState.tiles[srcPos.y][srcPos.x].gas = 2;
+  nonCombState.tiles[srcPos.y][srcPos.x].fire = 1;
+  nonCombState.tiles[behindWallPos.y][behindWallPos.x].combustible = 'none';
+  nonCombState.tiles[behindWallPos.y][behindWallPos.x].fire = 0;
+
+  const afterNonComb = simulateFireAndSmokeTurn(nonCombState);
+  assert.equal(
+    afterNonComb.state.tiles[behindWallPos.y][behindWallPos.x].fire,
+    0,
+    'Explosion must not ignite non-combustible tile',
+  );
+});
+
+test('audit11 2: 1-turn cooledTurns and protectedTurns shield firefighters from adjacent radiant heat before expiring', () => {
+  const buildBase = () => {
+    const s = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+    for (let y = 0; y < s.height; y++) {
+      for (let x = 0; x < s.width; x++) {
+        s.tiles[y][x].fire = 0;
+        s.tiles[y][x].ember = false;
+        s.tiles[y][x].smoke = 0;
+        s.tiles[y][x].gas = 0;
+        s.tiles[y][x].cooledTurns = 0;
+        s.tiles[y][x].protectedTurns = 0;
+      }
+    }
+    // Place Nv.3 fire at (3,5) and firefighter at open adjacent tile (4,5)
+    s.tiles[5][3].fire = 3;
+    s.tiles[5][4].combustible = 'none';
+    s.firefighters[0].pos = { x: 4, y: 5 };
+    s.firefighters[0].heat = 0;
+    s.firefighters[0].health = 100;
+    return s;
+  };
+
+  const dryState = buildBase();
+  const cooledState = buildBase();
+  cooledState.tiles[5][4].cooledTurns = 1; // 1-turn cooling expires at end of fireStep, MUST still halve radiant heat in hazardStep!
+
+  const dryAfter = endPlayerTurn(dryState);
+  const cooledAfter = endPlayerTurn(cooledState);
+
+  assert.equal(cooledAfter.tiles[5][4].cooledTurns, 0, '1-turn cooling should expire to 0 after turn end');
+  assert.ok(
+    cooledAfter.firefighters[0].heat < dryAfter.firefighters[0].heat,
+    `1-turn cooled floor must halve radiant heat on the turn it is active (cooled=${cooledAfter.firefighters[0].heat} vs dry=${dryAfter.firefighters[0].heat})`,
+  );
+});
+
+test('audit11 3: incapacitated firefighters do not burn SCBA air or emit phantom hazards, and downed carriers release carried teammates', () => {
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+      state.tiles[y][x].smoke = 0;
+      state.tiles[y][x].gas = 0;
+    }
+  }
+
+  // Already incapacitated firefighter standing in smoke + electrified floor
+  const ff0 = state.firefighters[0];
+  ff0.pos = { x: 4, y: 5 };
+  ff0.status = 'incapacitated';
+  ff0.operationalCondition = 'incapacitado';
+  ff0.health = 0;
+  ff0.air = 60;
+  ff0.ap = 0;
+  ff0.maxAp = 0;
+  state.tiles[5][4].smoke = 3;
+  state.tiles[5][4].electrified = true;
+
+  // Second firefighter carrying ff0 gets knocked out by direct fire -> carryingId must clear cleanly
+  const ff1 = state.firefighters[1];
+  ff1.pos = { x: 5, y: 5 };
+  ff1.health = 10;
+  ff1.carryingId = ff0.id;
+  ff1.carryingKind = 'firefighter';
+  state.tiles[5][5].fire = 2;
+
+  const hz = simulateHazardsTurn(state);
+  const ff0After = hz.state.firefighters[0];
+  const ff1After = hz.state.firefighters[1];
+
+  assert.equal(ff0After.air, 60, 'Already incapacitated firefighter must not consume SCBA air');
+  assert.equal(
+    hz.events.some((e) => e.label.includes(ff0.callsign)),
+    false,
+    'Already incapacitated firefighter must not spam hazard/shock/SCBA events',
+  );
+  assert.equal(ff1After.status, 'incapacitated');
+  assert.equal(ff1After.carryingId, null, 'Downed carrier must release carried teammate ID');
+  assert.equal(ff1After.carryingKind, null);
+  assert.deepEqual(ff0After.pos, ff1After.pos, 'Released teammate must remain at carrier collapse tile');
+});
+
+test('audit11 4: dry no_water hose lines still break under rubble/Nv.3 fire, and blocked hydrant supply path disconnects supplyingTruck', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Connect Marcos's ABT line across several cells, then empty ABT so line becomes no_water
+  state.firefighters[0].pos = { x: 4, y: 5 };
+  state = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID).state;
+  const line = getFirefighterHoseLine(state, 'ff_1')!;
+  line.status = 'no_water';
+  state.waterSystem.truckWaterLiters = 0;
+
+  // Drop rubble onto an intermediate cell of the dry hose line
+  const midCell = line.path[Math.floor(line.path.length / 2)];
+  state.tiles[midCell.y][midCell.x].rubble = true;
+
+  // Connect hydrant supplying ABT, then verify:
+  // Part A: Hydrant refills ABT, yet the rubble-crushed dry line becomes 'damaged' (NOT silently reconnected!)
+  const hyd = state.waterSystem.hydrants[0];
+  hyd.connected = true;
+  hyd.supplyingTruck = true;
+  const afterWaterA = simulateWaterSystemTurn(state);
+  const lineAfterA = getFirefighterHoseLine(afterWaterA.state, 'ff_1')!;
+  assert.equal(
+    lineAfterA.status,
+    'damaged',
+    'Dry (no_water) hose line buried under rubble must transition to damaged instead of reconnecting on refill',
+  );
+  assert.ok(afterWaterA.events.some((e) => e.kind === 'hose_damaged'));
+
+  // Part B: Obstructed supply path -> hydrant supplyingTruck must disconnect and NOT auto-refill ABT!
+  const blockedSupplyState = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  const hydB = blockedSupplyState.waterSystem.hydrants[0];
+  hydB.connected = true;
+  hydB.supplyingTruck = true;
+  blockedSupplyState.waterSystem.truckWaterLiters = 200;
+  blockedSupplyState.tiles[hydB.pos.y][hydB.pos.x].rubble = true;
+
+  const afterWaterB = simulateWaterSystemTurn(blockedSupplyState);
+  assert.equal(
+    afterWaterB.state.waterSystem.hydrants[0].supplyingTruck,
+    false,
+    'Obstructed supply line must disconnect supplyingTruck',
+  );
+  assert.equal(
+    afterWaterB.state.waterSystem.truckWaterLiters,
+    200,
+    'Obstructed supply line must not auto-refill ABT',
+  );
+  assert.ok(
+    afterWaterB.events.some((e) => e.kind === 'hose_disconnected'),
+    'Severed supply line must emit hose_disconnected warning event',
+  );
+});
+
+test('audit11 5: ABT depletion to 0 L logs scenario change & radio alert while portable extinguisher keeps working', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  state = performPositionTruck(state, { x: 0, y: 5 }).state;
+  state.firefighters[0].pos = { x: 3, y: 2 };
+  state = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID).state;
+  state.firefighters[0].ap = 4;
+
+  // Leave exact water for 1 hose attack so it hits 0 L
+  state.waterSystem.truckWaterLiters = WATER_CONFIG.hoseAttackWaterLiters;
+  state.tiles[1][3].fire = 2;
+
+  const hit = performFightFire(state, 'ff_1', { x: 3, y: 1 }, 'hose');
+  assert.equal(hit.ok, true);
+  assert.equal(hit.state.waterSystem.truckWaterLiters, 0);
+  assert.ok(
+    hit.state.operations!.scenarioChanges.some((c) => c.includes('Água da ABT esgotada')),
+    'Reaching 0 L must record a scenarioChange entry',
+  );
+  assert.ok(
+    hit.state.operations!.radioMessages.some(
+      (m) => m.sender === 'cenario' && m.text.includes('0 L'),
+    ),
+    'Reaching 0 L must emit a critical radio alert',
+  );
+
+  // Hose attack is now blocked, whereas portable extinguisher on ff_2 still works at 0 L!
+  hit.state.tiles[2][4].fire = 1;
+  hit.state.firefighters[1].pos = { x: 4, y: 3 };
+  hit.state.firefighters[1].ap = 4;
+  const extRes = performFightFire(hit.state, 'ff_2', { x: 4, y: 2 }, 'extinguisher');
+  assert.equal(extRes.ok, true, 'Extinguisher must continue working when ABT reservoir is at 0 L');
+});
+
+test('audit11 6: ambulance healing in Safe Zone restores injured firefighter status, operationalCondition, and maxAp immediately', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+      state.tiles[y][x].smoke = 0;
+    }
+  }
+
+  // Activate ambulance on scene and place injured firefighter (48 HP -> operationalCondition 'ferido', 3 PA) in Safe Zone
+  state.operations!.ambulanceActive = true;
+  const ff = state.firefighters[0];
+  ff.pos = { x: 1, y: 4 };
+  ff.health = 48;
+  ff.exhaustion = 10;
+  ff.heat = 0;
+  ff.status = 'injured';
+  ff.operationalCondition = 'ferido';
+  ff.maxAp = 3;
+  ff.ap = 3;
+
+  // Ambulance adds +10 HP (48 -> 58 > 55): must immediately restore status, operationalCondition 'normal', maxAp=4, and ap=4!
+  state = endPlayerTurn(state);
+  const healed = state.firefighters[0];
+  assert.equal(healed.health, 58);
+  assert.equal(healed.status, 'operational', 'Healing via ambulance must restore operational status');
+  assert.equal(healed.operationalCondition, 'normal', 'Healing above 55 HP via ambulance must clear ferido condition');
+  assert.equal(healed.maxAp, 4, 'Restored operational firefighter must immediately regain 4 maxAp');
+  assert.equal(healed.ap, 4, 'Restored operational firefighter must start turn with full 4 AP');
+});
+
+test('audit11 7: performConnectHydrant registers water_source recon discovery and escort rescue applies ambulance stabilization', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  const hyd = state.waterSystem.hydrants[0];
+  state.firefighters[0].pos = { x: hyd.pos.x, y: hyd.pos.y };
+  state.firefighters[0].ap = 4;
+
+  const conn = performConnectHydrant(state, 'ff_1', hyd.pos);
+  assert.equal(conn.ok, true);
+  assert.ok(
+    conn.state.operations!.recon.discoveries.some((d) => d.category === 'water_source'),
+    'Connecting hydrant must trigger immediate water_source reconnaissance discovery',
+  );
+
+  // Escort cooperative bleeding victim into Safe Zone with ambulanceActive = true and drop via performCarryOrDrop
+  let escState = conn.state;
+  escState.operations!.ambulanceActive = true;
+  const v = escState.pois.find((p) => p.kind === 'victim')!;
+  v.pos = { x: 1, y: 5 }; // Safe Zone
+  v.revealed = true;
+  v.rescued = false;
+  v.bleeding = true;
+  v.hemorrhageControlled = false;
+  v.stabilized = false;
+  v.behaviorState = 'cooperative';
+  v.escortedBy = 'ff_2';
+  escState.firefighters[1].pos = { x: 1, y: 5 };
+  escState.firefighters[1].escortingVictimId = v.id;
+  escState.firefighters[1].ap = 4;
+
+  const release = performCarryOrDrop(escState, 'ff_2', { x: 1, y: 5 });
+  assert.equal(release.ok, true);
+  const rescued = release.state.pois.find((p) => p.id === v.id)!;
+  assert.equal(rescued.rescued, true);
+  assert.equal(rescued.stabilized, true, 'Ambulance on scene must immediately stabilize escorted rescued victim');
+  assert.equal(rescued.bleeding, false);
+  assert.equal(rescued.hemorrhageControlled, true);
+  assert.ok(
+    release.state.operations!.decisionsLog.some((d) => d.summary.includes(v.name)),
+    'Escort rescue completion must be recorded in traceability decisionsLog',
+  );
+});
+
+test('audit11 8: MissionOutcome preserves complete 6-part traceabilityReport alongside commandEvaluation', () => {
+  const camp = createInitialCampaignState();
+  const prep = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  prep.extraEquipmentByFf['ff_1'] = 'thermal_camera';
+  prep.preRequestedSupports = ['ambulancia'];
+
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, prep);
+  // Trigger a recon discovery & support arrival
+  const hyd = state.waterSystem.hydrants[0];
+  state.firefighters[0].pos = { x: hyd.pos.x, y: hyd.pos.y };
+  state = performConnectHydrant(state, 'ff_1', hyd.pos).state;
+  state = endPlayerTurn(state);
+  state = endPlayerTurn(state);
+
+  // Finish mission cleanly
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+    }
+  }
+  for (const p of state.pois) {
+    if (p.kind === 'victim') {
+      p.revealed = true;
+      p.rescued = true;
+    }
+  }
+  const done = evaluateMissionOutcome(state);
+  assert.equal(done.phase, 'victory');
+  assert.ok(done.outcome?.traceabilityReport, 'traceabilityReport must be present');
+  assert.ok(done.outcome?.commandEvaluation, 'commandEvaluation must remain intact alongside traceabilityReport');
+
+  const tr = done.outcome!.traceabilityReport!;
+  assert.ok(tr.dispatchSummary.occurrenceType.length > 0 && tr.dispatchSummary.address.length > 0);
+  assert.ok(tr.discoveries.length >= 1, 'Recon discoveries must be populated');
+  assert.ok(tr.beliefsOutcome.length >= 1, 'Initial dispatch beliefs must be populated');
+  assert.ok(tr.supportsRequested.some((s) => s.name.includes('Ambulância')));
+  assert.ok(tr.preparation.extraEquipmentAssigned.length >= 1, 'Extra ABT equipment must be recorded');
+  assert.ok(tr.decisionsLog.length >= 2, 'Chronological decisionsLog must be recorded');
+});
+
 
 
 

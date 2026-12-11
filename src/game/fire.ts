@@ -213,8 +213,23 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
                 'critical',
               );
             }
+          } else if (edge?.kind === 'door' && (edge.doorState === 'closed' || edge.doorState === 'locked')) {
+            edge.doorState = 'breached';
+            pushEvent(
+              'door_burned',
+              { x: nx, y: ny },
+              'Porta arrombada pela explosão!',
+              `Onda de pressão do flashover rompeu a porta junto a (${nx + 1},${ny + 1}).`,
+              'critical',
+            );
           }
-          if (tiles[ny][nx].roomType !== 'exterior' && tiles[ny][nx].roomType !== 'safe_zone') {
+          const nb = tiles[ny][nx];
+          if (
+            isEdgeVenting(edge) &&
+            nb.roomType !== 'exterior' &&
+            nb.roomType !== 'safe_zone' &&
+            nb.combustible !== 'none'
+          ) {
             pendingFireIncrease.push({ x: nx, y: ny, level: 2, from: { x, y } });
           }
         }
@@ -450,9 +465,35 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           const edge = getEdge(edges, { x, y }, { x: nx, y: ny });
           if (edge?.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2) {
             edge.wallDamage = Math.min(2, edge.wallDamage + 1);
+            if (edge.wallDamage >= 2) {
+              wallBrokenRooms.add(tile.roomId);
+              wallBrokenRooms.add(tiles[ny][nx].roomId);
+              pushEvent(
+                'structure_damage',
+                { x, y },
+                'Parede rompeu!',
+                `Explosão de gás rompeu a parede divisória em (${x + 1},${y + 1}).`,
+                'critical',
+              );
+            }
+          } else if (edge?.kind === 'door' && (edge.doorState === 'closed' || edge.doorState === 'locked')) {
+            edge.doorState = 'breached';
+            pushEvent(
+              'door_burned',
+              { x: nx, y: ny },
+              'Porta rompida pela explosão!',
+              `Explosão de gás arrombou a porta adjacente em (${nx + 1},${ny + 1}).`,
+              'critical',
+            );
           }
           const nb = tiles[ny][nx];
-          if (nb.roomType !== 'exterior' && nb.roomType !== 'safe_zone' && (nb.protectedTurns ?? 0) <= 0) {
+          if (
+            isEdgeVenting(edge) &&
+            nb.roomType !== 'exterior' &&
+            nb.roomType !== 'safe_zone' &&
+            nb.combustible !== 'none' &&
+            (nb.protectedTurns ?? 0) <= 0
+          ) {
             nb.fire = Math.max(nb.fire, 2);
             nb.gas = 0;
             nb.cooledTurns = 0;
@@ -513,13 +554,32 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
     }
   }
   if (wallBrokenRooms.size > 0) {
-    // Re-check exterior ventilation in case an exterior wall or connected room opened up
+    // Re-check exterior ventilation and propagate ventilation across ruptured interior walls
     for (const edge of Object.values(edges)) {
       if (!edge.isExterior || !isEdgeVenting(edge)) continue;
       const ta = tiles[edge.a.y][edge.a.x];
       const tb = tiles[edge.b.y][edge.b.x];
       if (!isOpenAirType(ta.roomType)) roomVentilation.set(ta.roomId, true);
       if (!isOpenAirType(tb.roomType)) roomVentilation.set(tb.roomId, true);
+    }
+    let propagated = true;
+    while (propagated) {
+      propagated = false;
+      for (const edge of Object.values(edges)) {
+        if (edge.isExterior || edge.kind !== 'wall' || edge.wallDamage < 2) continue;
+        const ra = tiles[edge.a.y][edge.a.x].roomId;
+        const rb = tiles[edge.b.y][edge.b.x].roomId;
+        if (!wallBrokenRooms.has(ra) && !wallBrokenRooms.has(rb)) continue;
+        const va = roomVentilation.get(ra) ?? false;
+        const vb = roomVentilation.get(rb) ?? false;
+        if (va && !vb) {
+          roomVentilation.set(rb, true);
+          propagated = true;
+        } else if (vb && !va) {
+          roomVentilation.set(ra, true);
+          propagated = true;
+        }
+      }
     }
   }
 

@@ -1561,8 +1561,12 @@ export class TacticalScene3D {
     this.turnAnimStartMs = performance.now();
     this.turnAnimDurationMs = durationMs;
 
+    const severityRank = { critical: 3, warning: 2, info: 1 } as const;
+    const prioritizedEvents = [...events].sort(
+      (a, b) => severityRank[b.severity] - severityRank[a.severity],
+    );
     const seen = new Set<string>();
-    for (const ev of events) {
+    for (const ev of prioritizedEvents) {
       const k = posKey(ev.pos);
       if (seen.has(k)) continue;
       seen.add(k);

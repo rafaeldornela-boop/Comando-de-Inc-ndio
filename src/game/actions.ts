@@ -25,6 +25,7 @@ import {
   VICTIM_CLINICAL_LABEL,
 } from './humanFactors';
 import { createReinforcementFirefighter } from './missions';
+import { appendTimelineEntry, syncOrdersAndRadioAfterAction } from './command';
 import { pushRadioMessage, pushTraceDecision } from './operations';
 import {
   ActionMode,
@@ -578,7 +579,7 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
   const room = next.mission.rooms.find((r) => r.id === destTile.roomId);
   const msg = `${nextFf.callsign} deslocou-se para ${room?.name ?? 'área'} (-${node.cost} PA).${rescueMsg}${hoseSync.note}`;
   appendLog(next, msg);
-  const withVis = recomputeVisibility(next);
+  const withVis = syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'move', dest);
   return {
     state: withVis,
     ok: true,
@@ -658,6 +659,21 @@ export function performFightFire(
     waterNote = ` [-${WATER_CONFIG.hoseAttackWaterLiters} L · ${used.sourceLabel}]`;
     if (truckDepleted) {
       waterNote += ' ALERTA: Reservatório da ABT esgotado (0 L)! Conecte a um hidrante ou reabasteça.';
+      if (next.operations) {
+        const depLine = `Turno ${String(next.turn).padStart(2, '0')}: Água da ABT esgotada — Reservatório chegou a 0 L durante combate com mangueira.`;
+        if (!next.operations.scenarioChanges.includes(depLine)) {
+          next.operations.scenarioChanges = [...next.operations.scenarioChanges, depLine];
+        }
+        next.operations = pushRadioMessage(
+          next.operations,
+          next.turn,
+          'cenario',
+          'Logística · ABT Sem Água',
+          'Reservatório da ABT-04 chegou a 0 L! Estabeleça linha em hidrante ou solicite Caminhão-Pipa.',
+          'critical',
+          next.waterSystem.truckPos,
+        );
+      }
     }
   }
 
@@ -741,7 +757,7 @@ export function performFightFire(
   const finalMsg = `${msg}${waterNote}`;
   appendLog(next, finalMsg);
   return {
-    state: recomputeVisibility(next),
+    state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'fight_fire', target),
     ok: true,
     message: finalMsg,
     sound: shockNote || truckDepleted ? 'alarm' : tool === 'hose' ? 'hose' : 'extinguisher',
@@ -808,6 +824,21 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
     waterNote = ` [-${WATER_CONFIG.hoseProtectWaterLiters} L · ${used.sourceLabel}]`;
     if (truckDepleted) {
       waterNote += ' ALERTA: Reservatório da ABT esgotado (0 L)!';
+      if (next.operations) {
+        const depLine = `Turno ${String(next.turn).padStart(2, '0')}: Água da ABT esgotada — Reservatório chegou a 0 L durante linha de contenção.`;
+        if (!next.operations.scenarioChanges.includes(depLine)) {
+          next.operations.scenarioChanges = [...next.operations.scenarioChanges, depLine];
+        }
+        next.operations = pushRadioMessage(
+          next.operations,
+          next.turn,
+          'cenario',
+          'Logística · ABT Sem Água',
+          'Reservatório da ABT-04 chegou a 0 L! Estabeleça linha em hidrante ou solicite Caminhão-Pipa.',
+          'critical',
+          next.waterSystem.truckPos,
+        );
+      }
     }
   } else {
     const ext = nextFf.equipment.find((e) => e.kind === 'extinguisher' && (e.charges ?? 0) > 0);
@@ -829,7 +860,7 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
   const msg = `${nextFf.callsign} estabeleceu Linha de Contenção${useHose ? ' e resfriamento' : ''} por ${turns} turno(s) — bloqueia avanço do fogo (-1 PA).${waterNote}`;
   appendLog(next, msg);
   return {
-    state: recomputeVisibility(next),
+    state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'protect', target),
     ok: true,
     message: msg,
     sound: truckDepleted ? 'alarm' : useHose ? 'hose' : 'extinguisher',
@@ -882,7 +913,13 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
       next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', target);
     }
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'isolate', target),
+      ok: true,
+      message: msg,
+      sound: 'door',
+      fxPos: target,
+    };
   }
 
   // 2. Gas / Fuel Valve Shutoff
@@ -915,7 +952,13 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
       next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', target);
     }
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'isolate', target),
+      ok: true,
+      message: msg,
+      sound: 'door',
+      fxPos: target,
+    };
   }
 
   // 3. Neutralize / cool unignited hazardous fuel drum/tank
@@ -931,7 +974,13 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
       next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', target);
     }
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'extinguisher', fxPos: target };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'isolate', target),
+      ok: true,
+      message: msg,
+      sound: 'extinguisher',
+      fxPos: target,
+    };
   }
 
   return fail(state, 'Nenhum quadro elétrico ativo, registro de gás ou inflamável isolável nesse ponto.');
@@ -1008,7 +1057,7 @@ export function performToggleEdge(state: TacticalGameState, ffId: string, adjace
 
   appendLog(next, msg);
   return {
-    state: recomputeVisibility(next),
+    state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'toggle_edge', adjacentPos),
     ok: true,
     message: msg,
     sound: hoseAlerts.length > 0 ? 'alarm' : 'door',
@@ -1069,7 +1118,13 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
       : 'agora pode receber APH e ser transportada';
     const msg = `${nextFf.callsign} realizou desencarceramento de ${trappedVictim.name} (-${cost} PA) — ${nextNeed}.${structNote}`;
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'breach', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'breach',
+      fxPos: targetPos,
+    };
   }
 
   // Clear rubble first if reachable
@@ -1084,7 +1139,13 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     }
     const msg = `${nextFf.callsign} removeu escombros e liberou a passagem (-${cost} PA).${structNote}`;
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'breach', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'breach',
+      fxPos: targetPos,
+    };
   }
 
   if (dist !== 1) return fail(state, 'Selecione uma porta trancada, janela, parede interna, escombros ou vítima presa adjacentes.');
@@ -1113,7 +1174,13 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     ensureMetrics(nextFf).accessesBreached += 1;
     const msg = applyBreachSpill(`${nextFf.callsign} arrombou a porta trancada (-${cost} PA)!`);
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'breach', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'breach',
+      fxPos: targetPos,
+    };
   }
 
   if (edge.kind === 'window' && edge.windowState === 'closed') {
@@ -1122,7 +1189,13 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     ensureMetrics(nextFf).accessesBreached += 1;
     const msg = applyBreachSpill(`${nextFf.callsign} rompeu a janela para ventilação e acesso alternativo (-${cost} PA).`);
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'breach', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'breach',
+      fxPos: targetPos,
+    };
   }
 
   if (edge.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2) {
@@ -1141,7 +1214,13 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     ensureMetrics(nextFf).accessesBreached += 1;
     const msg = applyBreachSpill(`${nextFf.callsign} rompeu a divisória interna criando acesso alternativo (-${cost} PA).`);
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'breach', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'breach',
+      fxPos: targetPos,
+    };
   }
 
   return fail(state, 'Esse obstáculo não pode ser arrombado.');
@@ -1196,7 +1275,13 @@ export function performInspect(state: TacticalGameState, ffId: string, targetPos
   }
 
   appendLog(next, msg);
-  return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'inspect', fxPos: targetPos };
+  return {
+    state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'inspect', targetPos),
+    ok: true,
+    message: msg,
+    sound: 'inspect',
+    fxPos: targetPos,
+  };
 }
 
 export function performThermalScan(state: TacticalGameState, ffId: string, centerPos: GridPos): ActionResult {
@@ -1257,7 +1342,13 @@ export function performThermalScan(state: TacticalGameState, ffId: string, cente
   const quickNote = quickLocate && foundVictims > 0 ? ' Vítimas reveladas diretamente no mapa!' : '';
   const msg = `${nextFf.callsign} fez varredura térmica (raio ${radius}): ${foundVictims} sinal(is) de vida e ${foundFires} foco(s) de calor detectados.${quickNote}`;
   appendLog(next, msg);
-  return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'thermal', fxPos: centerPos };
+  return {
+    state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'thermal', centerPos),
+    ok: true,
+    message: msg,
+    sound: 'thermal',
+    fxPos: centerPos,
+  };
 }
 
 export function performFirstAid(state: TacticalGameState, ffId: string, targetPos: GridPos): ActionResult {
@@ -1297,7 +1388,13 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
     ensureMetrics(nextFf).victimsStabilized += 1;
     const msg = `${nextFf.callsign} prestou socorro a ${other.callsign} (condição operacional: ${FF_CONDITION_LABEL[other.operationalCondition]}).`;
     appendLog(next, msg);
-    return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'medkit', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'first_aid', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'medkit',
+      fxPos: targetPos,
+    };
   }
 
   // Priority 2: Triage & Pre-Hospital Care (APH) on a revealed victim
@@ -1368,7 +1465,13 @@ export function performFirstAid(state: TacticalGameState, ffId: string, targetPo
     const condLabel = VICTIM_CLINICAL_LABEL[victim.clinicalCondition];
     const msg = `${nextFf.callsign} realizou APH em ${victim.name} (${stepsDone.join(', ')} · condição: ${condLabel}).`;
     appendLog(next, msg);
-    return { state: next, ok: true, message: msg, sound: 'medkit', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, next, ffId, 'first_aid', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'medkit',
+      fxPos: targetPos,
+    };
   }
 
   return fail(state, 'Nenhuma vítima revelada ou bombeiro ferido nesse local.');
@@ -1397,16 +1500,43 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
       if (rescuedNow) {
         victim.pos = isSafeZoneTile(next, nextFf.pos) ? { ...nextFf.pos } : { ...victim.pos };
         victim.rescued = true;
+        victim.abandonedInHazard = false;
         const cond = deriveVictimClinicalCondition(victim);
         victim.referredForCare =
+          Boolean(next.operations?.ambulanceActive) ||
           cond !== 'estavel' ||
           Boolean(victim.wounded) ||
           Boolean(victim.bleeding) ||
           (victim.smokeExposure ?? 0) >= 20;
+        if (next.operations?.ambulanceActive) {
+          victim.stabilized = true;
+          victim.bleeding = false;
+          victim.hemorrhageControlled = true;
+        }
         ensureMetrics(nextFf).victimsRescued += 1;
-        const msg = `${nextFf.callsign} concluiu a condução de ${victim.name} até a Zona Segura!`;
+        const msg = next.operations?.ambulanceActive
+          ? `${nextFf.callsign} concluiu a condução de ${victim.name} até a Zona Segura — recepção imediata pela Ambulância USA!`
+          : `${nextFf.callsign} concluiu a condução de ${victim.name} até a Zona Segura!`;
+        if (next.operations) {
+          next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', msg);
+          next.operations = pushRadioMessage(
+            next.operations,
+            next.turn,
+            'guarnicao',
+            `${nextFf.callsign} · Resgate`,
+            msg,
+            'info',
+            victim.pos,
+          );
+        }
         appendLog(next, msg);
-        return { state: next, ok: true, message: msg, sound: 'rescue', fxPos: targetPos };
+        return {
+          state: syncOrdersAndRadioAfterAction(state, next, ffId, 'carry', targetPos),
+          ok: true,
+          message: msg,
+          sound: 'rescue',
+          fxPos: targetPos,
+        };
       }
       const vt = next.tiles[victim.pos.y][victim.pos.x];
       const leftInDanger = vt.fire > 0 || vt.smoke >= 2 || (vt.gas ?? 0) > 0;
@@ -1417,7 +1547,13 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
         ? `${nextFf.callsign} interrompeu o acompanhamento de ${victim.name} em área de risco (-1 PA). Atenção: vítima exposta!`
         : `${nextFf.callsign} posicionou ${victim.name} em espera no local (-1 PA).`;
       appendLog(next, msg);
-      return { state: next, ok: true, message: msg, sound: leftInDanger ? 'alarm' : 'pickup', fxPos: targetPos };
+      return {
+        state: syncOrdersAndRadioAfterAction(state, next, ffId, 'carry', targetPos),
+        ok: true,
+        message: msg,
+        sound: leftInDanger ? 'alarm' : 'pickup',
+        fxPos: targetPos,
+      };
     }
   }
 
@@ -1468,7 +1604,13 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
       next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', nextFf.pos);
     }
     appendLog(next, msg);
-    return { state: next, ok: true, message: msg, sound: rescuedNow ? 'rescue' : leftInDanger ? 'alarm' : 'pickup', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, next, ffId, 'carry', targetPos),
+      ok: true,
+      message: msg,
+      sound: rescuedNow ? 'rescue' : leftInDanger ? 'alarm' : 'pickup',
+      fxPos: targetPos,
+    };
   }
 
   if (manhattan(nextFf.pos, targetPos) > 1 || !hasClearLine(next, nextFf.pos, targetPos, 1, 'water')) {
@@ -1511,7 +1653,13 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
           : 'a pé (acompanhando a guarnição sem sobrecarga)';
       const msg = `${nextFf.callsign} iniciou a condução de ${victim.name} ${modeNote} — leve até a Zona Segura.`;
       appendLog(next, msg);
-      return { state: next, ok: true, message: msg, sound: 'pickup', fxPos: targetPos };
+      return {
+        state: syncOrdersAndRadioAfterAction(state, next, ffId, 'carry', targetPos),
+        ok: true,
+        message: msg,
+        sound: 'pickup',
+        fxPos: targetPos,
+      };
     }
 
     // Incapacitated victim requires physical carry
@@ -1524,7 +1672,13 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
       : 'movimento mais lento — leve à Zona Segura';
     const msg = `${nextFf.callsign} iniciou o transporte de ${victim.name} (${prepNote}).`;
     appendLog(next, msg);
-    return { state: next, ok: true, message: msg, sound: 'pickup', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, next, ffId, 'carry', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'pickup',
+      fxPos: targetPos,
+    };
   }
 
   // Pick up incapacitated teammate
@@ -1538,7 +1692,13 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
     downed.pos = { ...nextFf.pos };
     const msg = `${nextFf.callsign} ergueu ${downed.name} para evacuação até a Zona Segura!`;
     appendLog(next, msg);
-    return { state: next, ok: true, message: msg, sound: 'pickup', fxPos: targetPos };
+    return {
+      state: syncOrdersAndRadioAfterAction(state, next, ffId, 'carry', targetPos),
+      ok: true,
+      message: msg,
+      sound: 'pickup',
+      fxPos: targetPos,
+    };
   }
 
   return fail(state, 'Nenhuma vítima revelada ou colega incapacitado para conduzir ou carregar.');
@@ -1569,7 +1729,13 @@ export function performResupply(state: TacticalGameState, ffId: string): ActionR
   }
   const msg = `${nextFf.callsign} reabasteceu cilindro do EPR (Cheio), reduziu calor/desgaste e recarregou equipamentos na ABT (-1 PA).`;
   appendLog(next, msg);
-  return { state: next, ok: true, message: msg, sound: 'resupply', fxPos: nextFf.pos };
+  return {
+    state: syncOrdersAndRadioAfterAction(state, next, ffId, 'resupply', nextFf.pos),
+    ok: true,
+    message: msg,
+    sound: 'resupply',
+    fxPos: nextFf.pos,
+  };
 }
 
 export function performTradeEquipment(
@@ -1703,6 +1869,16 @@ export function performCallReinforcement(state: TacticalGameState): ActionResult
     };
     next.operations = pushRadioMessage(next.operations, next.turn, 'apoio', 'Reforço · Chegada', msg, 'info', spawnPos);
     next.operations = pushTraceDecision(next.operations, next.turn, 'apoio', msg);
+    next.operations = appendTimelineEntry(next.operations, {
+      turn: next.turn,
+      category: 'reforco',
+      title: `Reforço no local: ${reinforcement.callsign}`,
+      detail: msg,
+      severity: 'info',
+      actor: reinforcement.callsign,
+      pos: spawnPos,
+      dedupeKey: 'sup_arr_bombeiros',
+    });
   }
   appendLog(next, msg);
   return {
@@ -1790,7 +1966,7 @@ export function performEstablishHoseLine(
   const msg = `${nextFf.callsign} estendeu linha de mangueira a partir de ${sourceLabel} (${len}/${maxLen} cél., -1 PA).${emptyWarn}`;
   appendLog(next, msg);
   return {
-    state: next,
+    state: syncOrdersAndRadioAfterAction(state, next, ffId, 'hose_line', sourcePos),
     ok: true,
     message: msg,
     sound: isTruckEmpty ? 'alarm' : 'resupply',
@@ -1857,7 +2033,7 @@ export function performConnectHydrant(
   const msg = `${nextFf.callsign} conectou e pressurizou ${nextHyd.name} (${nextHyd.flowRateLpm} L/min contínuo, -1 PA).${extra}`;
   appendLog(next, msg);
   return {
-    state: next,
+    state: syncOrdersAndRadioAfterAction(state, recomputeVisibility(next), ffId, 'hose_line', hydrant.pos),
     ok: true,
     message: msg,
     sound: 'resupply',

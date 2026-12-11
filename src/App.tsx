@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from './audio/soundEngine';
+import { OpsDrawerTab } from './components/CommandCenterDrawer';
 import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { DispatchPrepScreen } from './components/DispatchPrepScreen';
 import { OutcomeModal, PauseModal } from './components/GameModals';
@@ -46,6 +47,13 @@ import {
   treatFirefighterAtStation,
   unlockPerkForFirefighter,
 } from './game/campaign';
+import {
+  cancelOperationalOrder,
+  issueOperationalOrder,
+  setOperationalPriorities,
+  updateOperationalOrder,
+} from './game/command';
+import { executeOperationalOrderStep } from './game/commandExecution';
 import { isHazardousDropTile, PendingConfirmation } from './game/contextualAdvisor';
 import {
   createInitialMissionState,
@@ -79,6 +87,9 @@ import {
   FirefighterPerkId,
   GridPos,
   MissionPreparationPlan,
+  OperationalOrderKind,
+  OperationalPriorityId,
+  OrderScope,
   SupportResourceKind,
   TacticalGameState,
   TurnEvent,
@@ -116,6 +127,7 @@ export function App() {
   );
   const [muted, setMuted] = useState(false);
   const [showLogDrawer, setShowLogDrawer] = useState(false);
+  const [opsDrawerTab, setOpsDrawerTab] = useState<OpsDrawerTab>('command');
   const [feedbackText, setFeedbackText] = useState(
     'Selecione um bombeiro (1–4) e clique no mapa para movimentar ou executar ações.',
   );
@@ -707,11 +719,79 @@ export function App() {
     setShowLogDrawer((prev) => {
       const nextOpen = !prev;
       if (nextOpen) {
+        setOpsDrawerTab('radio');
         setGameState((gs) => markAllRadioRead(gs));
       }
       return nextOpen;
     });
   }, []);
+
+  const handleOpenCommandCenter = useCallback(() => {
+    setOpsDrawerTab('command');
+    setShowLogDrawer((prev) => {
+      if (prev && opsDrawerTab === 'command') {
+        return false;
+      }
+      setGameState((gs) => markAllRadioRead(gs));
+      return true;
+    });
+  }, [opsDrawerTab]);
+
+  const handleSetPriorities = useCallback(
+    (priorities: OperationalPriorityId[]) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const res = setOperationalPriorities(gameState, priorities);
+      const ff = getSelectedFirefighter(gameState);
+      applyActionResult(res, ff?.pos ?? { x: 0, y: 2 });
+    },
+    [gameState, isTurnAnimating, applyActionResult],
+  );
+
+  const handleIssueOrder = useCallback(
+    (params: {
+      kind: OperationalOrderKind;
+      scope: OrderScope;
+      assigneeId?: string;
+      targetPos?: GridPos;
+      targetLabel?: string;
+    }) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const res = issueOperationalOrder(gameState, params);
+      const ff = getSelectedFirefighter(gameState);
+      applyActionResult(res, res.fxPos ?? ff?.pos ?? { x: 0, y: 2 }, res.ok ? 'support' : undefined);
+    },
+    [gameState, isTurnAnimating, applyActionResult],
+  );
+
+  const handleUpdateOrder = useCallback(
+    (orderId: string, kind: OperationalOrderKind, targetPos?: GridPos) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const res = updateOperationalOrder(gameState, orderId, { kind, targetPos });
+      const ff = getSelectedFirefighter(gameState);
+      applyActionResult(res, res.fxPos ?? ff?.pos ?? { x: 0, y: 2 });
+    },
+    [gameState, isTurnAnimating, applyActionResult],
+  );
+
+  const handleCancelOrder = useCallback(
+    (orderId: string) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const res = cancelOperationalOrder(gameState, orderId);
+      const ff = getSelectedFirefighter(gameState);
+      applyActionResult(res, ff?.pos ?? { x: 0, y: 2 });
+    },
+    [gameState, isTurnAnimating, applyActionResult],
+  );
+
+  const handleExecuteOrderStep = useCallback(
+    (orderId: string) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const res = executeOperationalOrderStep(gameState, orderId);
+      const ff = getSelectedFirefighter(gameState);
+      applyActionResult(res, res.fxPos ?? ff?.pos ?? { x: 0, y: 2 }, res.ok ? 'support' : undefined);
+    },
+    [gameState, isTurnAnimating, applyActionResult],
+  );
 
   const handleDismissFieldAlert = useCallback(() => {
     setGameState((prev) => dismissFieldAlert(prev));
@@ -1013,6 +1093,7 @@ export function App() {
           onTogglePause={handleTogglePause}
           onRestart={() => startMission()}
           onToggleLogDrawer={handleToggleLogDrawer}
+          onOpenCommandCenter={handleOpenCommandCenter}
           onInspectCurrentTile={handleInspectCurrentTile}
         />
       )}
@@ -1035,11 +1116,19 @@ export function App() {
             state={gameState}
             isTurnAnimating={isTurnAnimating}
             showLogDrawer={showLogDrawer}
+            opsTab={opsDrawerTab}
+            onChangeOpsTab={(tab) => {
+              setOpsDrawerTab(tab);
+              if (tab === 'radio') {
+                setGameState((gs) => markAllRadioRead(gs));
+              }
+            }}
             tutorialProgress={tutorialProgress}
             tutorialGuidance={tutorialGuidance}
             onToggleLogDrawer={handleToggleLogDrawer}
             onCloseInspector={() => setGameState((prev) => setInspectedTile(prev, null))}
             onDismissFieldAlert={handleDismissFieldAlert}
+            onSelectFirefighter={handleSelectFirefighter}
             onSelectMode={handleSelectMode}
             onRefillTruck={handleRefillTruck}
             onResupply={handleResupply}
@@ -1049,6 +1138,11 @@ export function App() {
             }
             onOpenTrainingModule={(moduleId) => handleOpenTrainingCenter(moduleId)}
             onRequestSupport={handleRequestSupport}
+            onSetPriorities={handleSetPriorities}
+            onIssueOrder={handleIssueOrder}
+            onUpdateOrder={handleUpdateOrder}
+            onCancelOrder={handleCancelOrder}
+            onExecuteOrderStep={handleExecuteOrderStep}
           />
         )}
       </div>

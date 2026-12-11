@@ -65,13 +65,18 @@ import {
   VICTIM_BEHAVIOR_LABEL,
   VICTIM_CLINICAL_LABEL,
 } from '../game/humanFactors';
+import { CERTAINTY_META, getTileCertainty } from '../game/command';
 import { getRoomById, isResupplyTile, manhattan, posEqual } from '../game/map';
-import { SUPPORT_RESOURCE_CATALOG, SUPPORT_RESOURCE_ORDER } from '../game/operations';
+import { SUPPORT_RESOURCE_ORDER } from '../game/operations';
 import { ContextualTutorialGuidance, TutorialProgress } from '../game/tutorial';
 import {
   ActionMode,
   EquipmentItem,
   FirefighterOperationalCondition,
+  GridPos,
+  OperationalOrderKind,
+  OperationalPriorityId,
+  OrderScope,
   SupportResourceKind,
   TacticalGameState,
   TriagePriority,
@@ -90,6 +95,7 @@ import {
   isTruckAnchorTile,
   TRUCK_SOURCE_ID,
 } from '../game/water';
+import { CommandCenterDrawer, OpsDrawerTab } from './CommandCenterDrawer';
 import { TutorialOverlay } from './TutorialOverlay';
 
 const COMBUSTIBLE_LABEL: Record<string, string> = {
@@ -216,6 +222,7 @@ export const TacticalTopBar: React.FC<{
   onTogglePause: () => void;
   onRestart: () => void;
   onToggleLogDrawer: () => void;
+  onOpenCommandCenter: () => void;
   onInspectCurrentTile: () => void;
 }> = ({
   state,
@@ -230,6 +237,7 @@ export const TacticalTopBar: React.FC<{
   onTogglePause,
   onRestart,
   onToggleLogDrawer,
+  onOpenCommandCenter,
   onInspectCurrentTile,
 }) => {
   const victimStats = getVictimStats(state);
@@ -262,10 +270,10 @@ export const TacticalTopBar: React.FC<{
           : { label: 'Ativa', cls: 'text-amber-300' };
 
   return (
-    <header className="shrink-0 z-20 flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-5 py-1.5 sm:py-2 bg-[#0F151E]/98 border-b border-slate-800/90">
+    <header className="shrink-0 z-20 flex items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#0F151E]/98 border-b border-slate-800/90">
       {/* Zone 1: Occurrence Identity, Turn & Situation */}
-      <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-        <span className="hidden md:inline font-display text-lg lg:text-xl font-bold tracking-tight text-slate-100 whitespace-nowrap truncate">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <span className="hidden md:inline font-display text-base lg:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap truncate">
           {state.mission.title}
         </span>
         <span aria-hidden="true" className="text-slate-700 hidden md:inline">·</span>
@@ -277,12 +285,13 @@ export const TacticalTopBar: React.FC<{
         </span>
         <span aria-hidden="true" className="text-slate-700 hidden xl:inline">·</span>
         <span className={`hidden xl:inline text-xs font-medium whitespace-nowrap ${situationStatus.cls}`}>
-          Situação: {situationStatus.label}
+          <span className="hidden 2xl:inline">Situação: </span>
+          {situationStatus.label}
         </span>
       </div>
 
       {/* Zone 2: Essential Operational Readouts (Icon + Label + Tabular Value — never color alone) */}
-      <div className="flex items-center gap-2 sm:gap-3.5 text-xs sm:text-sm overflow-x-auto tactical-scroll">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs sm:text-[13px] overflow-x-auto tactical-scroll shrink-0">
         <div
           className="flex items-center gap-1 whitespace-nowrap"
           title={`Vítimas evacuadas para Zona Segura: ${victimStats.rescued} de ${victimStats.total}`}
@@ -415,7 +424,7 @@ export const TacticalTopBar: React.FC<{
       </div>
 
       {/* Zone 3: Tactical Controls & Manual */}
-      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
           tabIndex={-1}
@@ -426,14 +435,14 @@ export const TacticalTopBar: React.FC<{
             onTogglePositionTruck();
           }}
           title="Posicionar Viatura ABT-04 na via [K] (0 PA)"
-          className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
             state.activeMode === 'truck_pos'
               ? 'bg-amber-500/25 border-amber-400 text-amber-200'
               : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
           }`}
         >
           <Truck className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">ABT [K]</span>
+          <span className="hidden 2xl:inline">ABT [K]</span>
         </button>
 
         {!reinforcementOnScene && (
@@ -457,7 +466,7 @@ export const TacticalTopBar: React.FC<{
                 ? `Reforço de Bombeiros a caminho — chegada em ${bombeirosSup?.etaTurnsRemaining ?? 1} turno(s)`
                 : 'Solicitar 5º bombeiro de reforço (Sd. Lucas Nogueira) via rádio'
             }
-            className={`flex h-8 sm:h-9 px-2 sm:px-2.5 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`flex h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap ${
               reinforcementEnRoute
                 ? 'bg-amber-500/15 border-amber-400/70 text-amber-200 cursor-pointer'
                 : canCallReinforcement
@@ -466,13 +475,33 @@ export const TacticalTopBar: React.FC<{
             }`}
           >
             <UserPlus className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline font-mono-tabular">
+            <span className="hidden lg:inline font-mono-tabular">
               {reinforcementEnRoute
                 ? `Reforço (${bombeirosSup?.etaTurnsRemaining ?? 1}T)`
                 : 'Reforço'}
             </span>
           </button>
         )}
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="topbar-command-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenCommandCenter();
+          }}
+          aria-label="Abrir Central de Comando e Ordens"
+          title="Central de Comando: Guarnição, Prioridades, Ordens e Histórico"
+          className={`flex h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+            showLogDrawer
+              ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+              : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
+          }`}
+        >
+          <Shield className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+          <span className="hidden lg:inline">Comando</span>
+        </button>
 
         <button
           type="button"
@@ -484,7 +513,7 @@ export const TacticalTopBar: React.FC<{
           }}
           aria-label="Abrir Rádio, Reconhecimento e Apoios"
           title="Rádio Operacional, Reconhecimento e Apoios Externos [L]"
-          className={`flex h-8 sm:h-9 px-2 sm:px-2.5 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`flex h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
             showLogDrawer
               ? 'bg-sky-500/25 border-sky-400 text-sky-100'
               : unreadRadioCount > 0 || enRouteSupportCount > 0
@@ -514,14 +543,14 @@ export const TacticalTopBar: React.FC<{
           }}
           aria-label="Abrir Central de Treinamento"
           title="Central de Treinamento e Manual Operacional"
-          className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
             tutorialActive
               ? 'bg-sky-500/20 border-sky-400/75 text-sky-200 hover:bg-sky-500/30'
               : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
           }`}
         >
           <GraduationCap className="w-4 h-4" />
-          <span className="hidden xl:inline">Manual</span>
+          <span className="hidden 2xl:inline">Manual</span>
         </button>
 
         <button
@@ -596,11 +625,14 @@ export const TacticalOverlays: React.FC<{
   state: TacticalGameState;
   isTurnAnimating: boolean;
   showLogDrawer: boolean;
+  opsTab: OpsDrawerTab;
+  onChangeOpsTab: (tab: OpsDrawerTab) => void;
   tutorialProgress: TutorialProgress;
   tutorialGuidance: ContextualTutorialGuidance | null;
   onToggleLogDrawer: () => void;
   onCloseInspector: () => void;
   onDismissFieldAlert: () => void;
+  onSelectFirefighter: (id: string) => void;
   onSelectMode: (mode: ActionMode) => void;
   onRefillTruck: () => void;
   onResupply: () => void;
@@ -608,15 +640,29 @@ export const TacticalOverlays: React.FC<{
   onToggleTutorialMinimize: () => void;
   onOpenTrainingModule: (moduleId: string) => void;
   onRequestSupport: (kind: SupportResourceKind) => void;
+  onSetPriorities: (priorities: OperationalPriorityId[]) => void;
+  onIssueOrder: (params: {
+    kind: OperationalOrderKind;
+    scope: OrderScope;
+    assigneeId?: string;
+    targetPos?: GridPos;
+    targetLabel?: string;
+  }) => void;
+  onUpdateOrder: (orderId: string, kind: OperationalOrderKind, targetPos?: GridPos) => void;
+  onCancelOrder: (orderId: string) => void;
+  onExecuteOrderStep: (orderId: string) => void;
 }> = ({
   state,
   isTurnAnimating,
   showLogDrawer,
+  opsTab,
+  onChangeOpsTab,
   tutorialProgress,
   tutorialGuidance,
   onToggleLogDrawer,
   onCloseInspector,
   onDismissFieldAlert,
+  onSelectFirefighter,
   onSelectMode,
   onRefillTruck,
   onResupply,
@@ -624,8 +670,12 @@ export const TacticalOverlays: React.FC<{
   onToggleTutorialMinimize,
   onOpenTrainingModule,
   onRequestSupport,
+  onSetPriorities,
+  onIssueOrder,
+  onUpdateOrder,
+  onCancelOrder,
+  onExecuteOrderStep,
 }) => {
-  const [opsTab, setOpsTab] = useState<'radio' | 'recon' | 'supports'>('radio');
   const selectedFf = getSelectedFirefighter(state) ?? state.firefighters[0];
   const inspectedTileObj = state.inspectedTile
     ? state.tiles[state.inspectedTile.y][state.inspectedTile.x]
@@ -710,8 +760,23 @@ export const TacticalOverlays: React.FC<{
                   </h3>
                   <div className="font-mono-tabular text-[11px] text-slate-400">
                     Grade {String.fromCharCode(65 + inspectedTileObj.x)}
-                    {inspectedTileObj.y + 1} · {COMBUSTIBLE_LABEL[inspectedTileObj.combustible]}
+                    {inspectedTileObj.y + 1}
+                    {inspectedTileObj.explored || inspectedTileObj.thermalRevealed
+                      ? ` · ${COMBUSTIBLE_LABEL[inspectedTileObj.combustible]}`
+                      : ''}
                   </div>
+                  {state.inspectedTile && (() => {
+                    const cert = getTileCertainty(state, state.inspectedTile);
+                    const meta = CERTAINTY_META[cert];
+                    return (
+                      <span
+                        data-testid="tile-certainty-badge"
+                        className={`inline-block mt-1 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${meta.badgeClass}`}
+                      >
+                        {meta.label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <button
                   type="button"
@@ -725,7 +790,7 @@ export const TacticalOverlays: React.FC<{
 
               {!inspectedTileObj.explored && !inspectedTileObj.thermalRevealed ? (
                 <p className="text-slate-400 leading-relaxed">
-                  Área não explorada. Aproxime a guarnição ou use a Câmera Térmica [T].
+                  Área não investigada. Aproxime a guarnição ou use a Câmera Térmica [T].
                 </p>
               ) : (
                 <div className="space-y-1.5 border-t border-slate-800 pt-2">
@@ -1112,225 +1177,20 @@ export const TacticalOverlays: React.FC<{
           )}
 
           {showLogDrawer && (
-            <aside
-              aria-label="Central de Rádio, Reconhecimento e Apoios"
-              data-testid="radio-ops-drawer"
-              className="bg-[#111822]/96 border border-slate-700/90 rounded-lg p-3 text-xs text-slate-300 shadow-2xl max-h-[60vh] flex flex-col animate-panel-in"
-            >
-              <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
-                <div className="flex items-center gap-1.5 font-display text-sm font-bold text-slate-100">
-                  <Radio className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Comando &amp; Rádio</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onToggleLogDrawer}
-                  aria-label="Fechar painel de rádio e apoios"
-                  className="w-6 h-6 rounded hover:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Segmented Tabs: Rádio | Recon | Apoios */}
-              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#0B1017] border border-slate-800 mb-2.5 shrink-0">
-                <button
-                  type="button"
-                  data-testid="ops-tab-radio"
-                  onClick={() => setOpsTab('radio')}
-                  className={`py-1.5 px-1.5 rounded text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    opsTab === 'radio'
-                      ? 'bg-[#1B2635] text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Rádio ({state.operations?.radioMessages.length ?? 0})
-                </button>
-                <button
-                  type="button"
-                  data-testid="ops-tab-recon"
-                  onClick={() => setOpsTab('recon')}
-                  className={`py-1.5 px-1.5 rounded text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    opsTab === 'recon'
-                      ? 'bg-[#1B2635] text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Recon ({state.operations?.recon.discoveries.length ?? 0})
-                </button>
-                <button
-                  type="button"
-                  data-testid="ops-tab-supports"
-                  onClick={() => setOpsTab('supports')}
-                  className={`py-1.5 px-1.5 rounded text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    opsTab === 'supports'
-                      ? 'bg-[#1B2635] text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Apoios
-                </button>
-              </div>
-
-              {/* Tab Content */}
-              <div className="flex-1 min-h-0 overflow-y-auto tactical-scroll space-y-2 pr-0.5">
-                {opsTab === 'radio' && (
-                  <>
-                    {(state.operations?.radioMessages ?? []).length === 0 ? (
-                      <p className="text-slate-400 py-2">Nenhuma transmissão de rádio registrada.</p>
-                    ) : (
-                      state.operations!.radioMessages.map((msg) => (
-                        <div
-                          key={msg.id}
-                          className={`rounded-md border p-2 leading-snug ${
-                            msg.severity === 'critical'
-                              ? 'bg-red-950/30 border-red-500/50 text-red-100'
-                              : msg.severity === 'warning'
-                                ? 'bg-amber-950/25 border-amber-500/45 text-amber-100'
-                                : 'bg-[#0D131C] border-slate-800/90 text-slate-200'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[10px] mb-0.5">
-                            <span className="font-semibold text-sky-300 truncate">
-                              {msg.senderLabel}
-                            </span>
-                            <span className="font-mono-tabular text-slate-400 shrink-0">
-                              {msg.timestamp} · T{String(msg.turn).padStart(2, '0')}
-                            </span>
-                          </div>
-                          <p className="text-[11px] leading-snug">{msg.text}</p>
-                        </div>
-                      ))
-                    )}
-                  </>
-                )}
-
-                {opsTab === 'recon' && state.operations && (
-                  <div className="space-y-2.5">
-                    <div>
-                      <div className="text-[10px] font-semibold text-slate-400 mb-1">
-                        Informações do Despacho vs. Campo
-                      </div>
-                      <div className="space-y-1.5">
-                        {state.operations.recon.beliefs.map((belief) => (
-                          <div
-                            key={belief.id}
-                            className={`rounded border p-2 text-[11px] leading-snug ${
-                              belief.status === 'contradicted'
-                                ? 'bg-amber-950/30 border-amber-500/60 text-amber-100'
-                                : belief.status === 'confirmed'
-                                  ? 'bg-emerald-950/25 border-emerald-500/50 text-emerald-100'
-                                  : 'bg-[#0D131C] border-slate-800 text-slate-300'
-                            }`}
-                          >
-                            <div className="font-semibold text-[10px] mb-0.5">
-                              {belief.status === 'contradicted'
-                                ? 'Desmentida em campo'
-                                : belief.status === 'confirmed'
-                                  ? 'Confirmada'
-                                  : 'Não confirmada'}
-                            </div>
-                            <p>{belief.claim}</p>
-                            {belief.fieldNote && (
-                              <p className="text-amber-300 mt-1">{belief.fieldNote}</p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-800">
-                      <div className="text-[10px] font-semibold text-slate-400 mb-1">
-                        Descobertas Confirmadas ({state.operations.recon.discoveries.length})
-                      </div>
-                      {state.operations.recon.discoveries.length === 0 ? (
-                        <p className="text-[11px] text-slate-400">
-                          Aproxime a guarnição de portas, janelas ou use a Câmera Térmica [T] para reconhecer o interior.
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {state.operations.recon.discoveries.map((disc) => (
-                            <div
-                              key={disc.id}
-                              className="rounded border border-slate-800 bg-[#0D131C] p-2 text-[11px] leading-snug"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-100">{disc.title}</span>
-                                <span className="font-mono-tabular text-[10px] text-slate-400 shrink-0">
-                                  T{String(disc.turn).padStart(2, '0')}
-                                </span>
-                              </div>
-                              <p className="text-slate-300 mt-0.5">{disc.detail}</p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {opsTab === 'supports' && state.operations && (
-                  <div className="space-y-2">
-                    <p className="text-[11px] text-slate-400 leading-snug">
-                      Apoios solicitados levam turnos para chegar e geram efeitos concretos na ocorrência.
-                    </p>
-                    {SUPPORT_RESOURCE_ORDER.map((kind) => {
-                      const sup = state.operations!.supports[kind];
-                      const def = SUPPORT_RESOURCE_CATALOG[kind];
-                      const canRequest = sup.status === 'available' && !isTurnAnimating;
-
-                      return (
-                        <div
-                          key={kind}
-                          className="rounded border border-slate-800 bg-[#0D131C] p-2.5 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-100 text-[11px]">
-                              {sup.name}
-                            </span>
-                            <span
-                              className={`font-mono-tabular text-[10px] font-semibold shrink-0 ${
-                                sup.status === 'on_scene'
-                                  ? 'text-emerald-300'
-                                  : sup.status === 'en_route'
-                                    ? 'text-amber-300'
-                                    : sup.status === 'unavailable'
-                                      ? 'text-slate-500'
-                                      : 'text-sky-300'
-                              }`}
-                            >
-                              {sup.status === 'on_scene'
-                                ? 'No local'
-                                : sup.status === 'en_route'
-                                  ? `A caminho · ${sup.etaTurnsRemaining}T`
-                                  : sup.status === 'unavailable'
-                                    ? 'Indisponível'
-                                    : `ETA ${kind === 'bombeiros' && state.turn >= 2 ? 1 : def.etaTurns}T`}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-snug">
-                            {sup.status === 'unavailable'
-                              ? sup.unavailableReason
-                              : def.operationalEffect}
-                          </p>
-                          {sup.status === 'available' && (
-                            <button
-                              type="button"
-                              data-testid={`request-support-${kind}`}
-                              disabled={!canRequest}
-                              onClick={() => onRequestSupport(kind)}
-                              className="w-full py-1.5 px-2.5 rounded border border-sky-400/70 bg-sky-500/15 hover:bg-sky-500/25 text-sky-100 text-[11px] font-semibold transition-colors cursor-pointer"
-                            >
-                              Solicitar via Rádio
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </aside>
+            <CommandCenterDrawer
+              state={state}
+              isTurnAnimating={isTurnAnimating}
+              activeTab={opsTab}
+              onChangeTab={onChangeOpsTab}
+              onClose={onToggleLogDrawer}
+              onSelectFirefighter={onSelectFirefighter}
+              onRequestSupport={onRequestSupport}
+              onSetPriorities={onSetPriorities}
+              onIssueOrder={onIssueOrder}
+              onUpdateOrder={onUpdateOrder}
+              onCancelOrder={onCancelOrder}
+              onExecuteOrderStep={onExecuteOrderStep}
+            />
           )}
           </div>
         )}

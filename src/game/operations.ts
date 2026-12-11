@@ -1,5 +1,7 @@
 import { applyRosterToMissionFirefighters, CampaignState } from './campaign';
 import { createEquipmentForClass, FIREFIGHTER_CLASSES } from './classes';
+import { appendTimelineEntry, createInitialCommandState, syncCommandAfterTurn } from './command';
+import { computeFirefighterMaxAp, computeFirefighterOperationalCondition } from './humanFactors';
 import { getEdge, manhattan } from './map';
 import { createReinforcementFirefighter } from './missions';
 import {
@@ -29,7 +31,7 @@ import {
   TraceabilityDecision,
   TurnEvent,
 } from './types';
-import { WATER_CONFIG } from './water';
+import { cloneWaterSystem, WATER_CONFIG } from './water';
 
 /* =========================================================================
    1. ABT-04 PHYSICAL LOCKER INVENTORY & EXTERNAL SUPPORT CATALOG
@@ -996,6 +998,7 @@ export function createInitialOperationsState(
       },
     ],
     scenarioChanges: [],
+    command: createInitialCommandState(mission, firefighters, dispatch.callTime),
   };
 
   ops = pushRadioMessage(
@@ -1522,6 +1525,15 @@ export function performRequestSupport(
   const msg = `${def.name} solicitado via rádio — previsão de chegada em ${eta} turno(s).`;
   nextOps = pushRadioMessage(nextOps, state.turn, 'apoio', 'CO-193 · Despacho de Apoio', msg, 'info');
   nextOps = pushTraceDecision(nextOps, state.turn, 'apoio', `Solicitado ${def.name} (ETA ${eta} turno(s)).`);
+  nextOps = appendTimelineEntry(nextOps, {
+    turn: state.turn,
+    category: 'reforco',
+    title: `Apoio solicitado: ${def.shortName}`,
+    detail: msg,
+    severity: 'info',
+    actor: 'Comando',
+    dedupeKey: `sup_req_${kind}`,
+  });
 
   return {
     state: {
@@ -1550,7 +1562,7 @@ export function advanceOperationsTurn(
     tiles: state.tiles.map((row) => row.map((t) => ({ ...t }))),
     firefighters: state.firefighters.map((f) => ({ ...f })),
     pois: state.pois.map((p) => ({ ...p })),
-    waterSystem: { ...state.waterSystem },
+    waterSystem: cloneWaterSystem(state.waterSystem),
   };
   let nextOps: OperationsState = {
     ...state.operations,
@@ -1562,6 +1574,7 @@ export function advanceOperationsTurn(
   };
 
   const extraActionLogs: string[] = [];
+  const arrivedThisTurn = new Set<SupportResourceKind>();
 
   // 1. Tick down en-route supports & apply concrete arrival effects
   for (const kind of SUPPORT_RESOURCE_ORDER) {
@@ -1575,6 +1588,7 @@ export function advanceOperationsTurn(
     }
 
     // ARRIVED! Apply concrete operational effects in the live simulation
+    arrivedThisTurn.add(kind);
     nextOps.supports[kind] = {
       ...sup,
       status: 'on_scene',
@@ -1670,6 +1684,16 @@ export function advanceOperationsTurn(
       nextOps = pushTraceDecision(nextOps, nextState.turn, 'apoio', 'Perímetro isolado pela Polícia com novas informações de testemunhas.');
       extraActionLogs.push(arrivalText);
     }
+
+    nextOps = appendTimelineEntry(nextOps, {
+      turn: nextState.turn,
+      category: 'reforco',
+      title: `Apoio no local: ${sup.shortName}`,
+      detail: sup.effectSummary,
+      severity: 'info',
+      actor: sup.shortName,
+      dedupeKey: `sup_arr_${kind}`,
+    });
   }
 
   // 2. Ongoing effects of on-scene supports (strictly once per turn!)
@@ -1681,16 +1705,22 @@ export function advanceOperationsTurn(
         (p) => p.x === ff.pos.x && p.y === ff.pos.y,
       );
       if (!inSafe) return ff;
-      return {
+      const healed: Firefighter = {
         ...ff,
         health: Math.min(100, ff.health + 10),
         exhaustion: Math.max(0, ff.exhaustion - 15),
         heat: Math.max(0, ff.heat - 20),
       };
+      healed.status = healed.health <= 45 || healed.exhaustion >= 80 ? 'injured' : 'operational';
+      healed.operationalCondition = computeFirefighterOperationalCondition(healed);
+      healed.maxAp = computeFirefighterMaxAp(healed);
+      healed.ap = Math.max(healed.ap, healed.maxAp);
+      return healed;
     });
   }
 
-  if ((nextOps.tankerReserveTurns ?? 0) > 0) {
+  // Auxiliary tanker reserve (+300 L/turn) runs on the 2 turns FOLLOWING arrival (not double-applied on arrival turn)
+  if ((nextOps.tankerReserveTurns ?? 0) > 0 && !arrivedThisTurn.has('caminhao_pipa')) {
     const prev = nextState.waterSystem.truckWaterLiters;
     const max = nextState.waterSystem.truckMaxWaterLiters;
     if (prev < max) {
@@ -1753,11 +1783,13 @@ export function advanceOperationsTurn(
     }
   }
 
-  return {
+  const updated: TacticalGameState = {
     ...nextState,
     operations: nextOps,
     actionLog: [...extraActionLogs, ...nextState.actionLog].slice(0, 18),
   };
+
+  return syncCommandAfterTurn(updated, turnEvents);
 }
 
 /* =========================================================================

@@ -1,5 +1,6 @@
 import { applyRosterToMissionFirefighters, CampaignState } from './campaign';
 import { createEmptyActionMetrics } from './classes';
+import { buildPostOperationCommandEvaluation } from './command';
 import { simulateFireAndSmokeTurn } from './fire';
 import { simulateHazardsTurn } from './hazards';
 import {
@@ -373,6 +374,7 @@ export function buildOutcomeSnapshot(
     },
     humanReport,
     traceabilityReport: buildTraceabilityReport(state),
+    commandEvaluation: buildPostOperationCommandEvaluation(state, result, reason),
     decisionsSummary,
   };
 }
@@ -448,7 +450,8 @@ export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
   // 1. Environmental evolution: embers/cooling, fire, ventilation, gas, electrical sparks, structure & smoke
   const fireStep = simulateFireAndSmokeTurn(state);
   // 2. Human consequences on the freshly updated environment + immediate collapse/blast impacts
-  const hazardStep = simulateHazardsTurn(fireStep.state, fireStep.events);
+  // Pass pre-fire tiles so 1-turn cooled/protected protection applies to radiant heat on this turn
+  const hazardStep = simulateHazardsTurn(fireStep.state, fireStep.events, state.tiles);
   // 3. Water supply, hydrant auto-refills & hose line integrity against updated fire/rubble/edges
   const waterStep = simulateWaterSystemTurn(hazardStep.state);
 

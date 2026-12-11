@@ -317,90 +317,394 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
           </div>
         )}
 
-        {outcome.traceabilityReport && (
+        {outcome.traceabilityReport && (() => {
+          const tr = outcome.traceabilityReport;
+          const confirmedCount = tr.beliefsOutcome.filter((b) => b.status === 'confirmed').length;
+          const contradictedCount = tr.beliefsOutcome.filter((b) => b.status === 'contradicted').length;
+          const beliefStatusMeta: Record<string, { label: string; cls: string }> = {
+            confirmed: {
+              label: 'Confirmada',
+              cls: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300',
+            },
+            contradicted: {
+              label: 'Contraditada',
+              cls: 'border-amber-500/70 bg-amber-500/15 text-amber-300',
+            },
+            unconfirmed: {
+              label: 'Não confirmada',
+              cls: 'border-slate-600 bg-slate-800/70 text-slate-300',
+            },
+          };
+          const categoryLabel: Record<string, string> = {
+            despacho: 'Despacho',
+            preparo: 'Preparo',
+            reconhecimento: 'Recon',
+            apoio: 'Apoio',
+            tatica: 'Tática',
+            cenario: 'Cenário',
+          };
+          return (
+            <div
+              data-testid="traceability-report-section"
+              className="mb-4 bg-[#0E141D] border border-amber-500/35 rounded-md p-3.5 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">
+                  Relatório de Rastreabilidade Operacional
+                </div>
+                <span className="font-mono-tabular text-[10px] text-slate-400">
+                  Chamado {tr.dispatchSummary.callTime} · {tr.radioCount} msgs rádio
+                </span>
+              </div>
+
+              {/* 1. Informações do Despacho */}
+              <div
+                data-testid="trace-dispatch-block"
+                className="bg-[#121924] border border-slate-800/90 rounded p-2.5 text-[11px] space-y-1"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  1. Informações do Despacho
+                </div>
+                <div className="text-slate-100 font-semibold">{tr.dispatchSummary.occurrenceType}</div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">Local:</span> {tr.dispatchSummary.address}
+                </div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">Origem do chamado:</span> {tr.dispatchSummary.callerOrigin}
+                </div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">Relato preliminar de vítimas:</span>{' '}
+                  {tr.dispatchSummary.preliminaryVictims}
+                </div>
+              </div>
+
+              {/* Summary KPIs */}
+              <div className="grid grid-cols-4 gap-2 text-xs">
+                <div>
+                  <div className="text-[10px] text-slate-400">Descobertas</div>
+                  <div className="font-mono-tabular font-bold text-sky-200">{tr.discoveries.length}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">Confirmadas</div>
+                  <div className="font-mono-tabular font-bold text-emerald-300">{confirmedCount}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">Contraditadas</div>
+                  <div className="font-mono-tabular font-bold text-amber-300">{contradictedCount}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400">Apoios</div>
+                  <div className="font-mono-tabular font-bold text-cyan-300">{tr.supportsRequested.length}</div>
+                </div>
+              </div>
+
+              {/* 2. Descobertas do Reconhecimento */}
+              <div
+                data-testid="trace-discoveries-block"
+                className="pt-2 border-t border-slate-800/90 space-y-1 text-[11px]"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                  2. Descobertas do Reconhecimento ({tr.discoveries.length})
+                </div>
+                {tr.discoveries.length === 0 ? (
+                  <p className="text-slate-400">Nenhuma nova descoberta formal registrada durante o reconhecimento.</p>
+                ) : (
+                  <ul className="space-y-1 max-h-28 overflow-y-auto tactical-scroll">
+                    {tr.discoveries.map((disc) => (
+                      <li key={disc.id} className="text-slate-300 leading-snug">
+                        <span className="font-mono-tabular text-sky-300">
+                          T{String(disc.turn).padStart(2, '0')}
+                        </span>{' '}
+                        · <strong className="text-slate-100">{disc.title}:</strong> {disc.detail}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 3. Informações Iniciais Confirmadas ou Contraditadas */}
+              <div
+                data-testid="trace-beliefs-block"
+                className="pt-2 border-t border-slate-800/90 space-y-1.5 text-[11px]"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                  3. Informações Iniciais · Confirmadas ou Contraditadas ({tr.beliefsOutcome.length})
+                </div>
+                {tr.beliefsOutcome.length === 0 ? (
+                  <p className="text-slate-400">Sem relatos preliminares pendentes para verificação.</p>
+                ) : (
+                  <ul className="space-y-1.5 max-h-32 overflow-y-auto tactical-scroll">
+                    {tr.beliefsOutcome.map((b) => {
+                      const meta = beliefStatusMeta[b.status] ?? beliefStatusMeta.unconfirmed;
+                      return (
+                        <li
+                          key={b.id}
+                          className="bg-[#121924] border border-slate-800/80 rounded px-2 py-1.5 space-y-0.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-slate-200 leading-snug">{b.claim}</span>
+                            <span
+                              className={`shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded border ${meta.cls}`}
+                            >
+                              {meta.label}
+                            </span>
+                          </div>
+                          {b.fieldNote && (
+                            <div className="text-[10px] text-slate-400 leading-snug">
+                              Em campo: {b.fieldNote}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              {/* 4. Apoios Solicitados e Chegadas */}
+              <div
+                data-testid="trace-supports-block"
+                className="pt-2 border-t border-slate-800/90 space-y-1 text-[11px]"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
+                  4. Apoios Solicitados e Chegadas ({tr.supportsRequested.length})
+                </div>
+                {tr.supportsRequested.length === 0 ? (
+                  <p className="text-slate-400">Operação conduzida sem acionamento de apoios externos adicionais.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {tr.supportsRequested.map((s, idx) => (
+                      <li key={`${s.name}_${idx}`} className="text-slate-300 leading-snug">
+                        <strong className="text-slate-100">{s.name}</strong>{' '}
+                        <span className="font-mono-tabular text-[10px] text-slate-400">
+                          (Solic. {s.requestedTurn !== null ? `T${String(s.requestedTurn).padStart(2, '0')}` : 'Preparo'} ·{' '}
+                          {s.arrivedTurn !== null
+                            ? `Chegou T${String(s.arrivedTurn).padStart(2, '0')}`
+                            : s.status === 'on_scene'
+                              ? 'No local'
+                              : 'A caminho'}
+                          )
+                        </span>
+                        {s.effectSummary ? ` — ${s.effectSummary}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 5. Equipamentos Adicionais & Preparação */}
+              <div
+                data-testid="trace-equipment-block"
+                className="pt-2 border-t border-slate-800/90 space-y-1 text-[11px]"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+                  5. Equipamentos Adicionais e Preparação
+                </div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">Extras da ABT:</span>{' '}
+                  {tr.preparation.extraEquipmentAssigned.length > 0
+                    ? tr.preparation.extraEquipmentAssigned.join(' · ')
+                    : 'Nenhum equipamento extra retirado do compartimento da ABT.'}
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono-tabular">
+                  ABT-04 configurada: {tr.preparation.abtWaterLiters} L · {tr.preparation.abtFlowRateLpm} L/min
+                  {tr.preparation.preRequestedSupports.length > 0
+                    ? ` · Pré-acionados: ${tr.preparation.preRequestedSupports.join(', ')}`
+                    : ''}
+                </div>
+              </div>
+
+              {/* 6. Cronologia das Decisões e Alterações do Cenário */}
+              <div
+                data-testid="trace-chronology-block"
+                className="pt-2 border-t border-slate-800/90 space-y-1.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-300">
+                    6. Cronologia das Decisões ({tr.decisionsLog.length})
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-trace-timeline-btn"
+                    onClick={() => setShowFullTimeline((v) => !v)}
+                    className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    {showFullTimeline ? 'Recolher cronologia' : 'Expandir tudo'}
+                  </button>
+                </div>
+
+                <ul
+                  className={`space-y-1 text-[11px] text-slate-300 overflow-y-auto tactical-scroll ${
+                    showFullTimeline ? 'max-h-48' : 'max-h-24'
+                  }`}
+                >
+                  {(showFullTimeline ? tr.decisionsLog : tr.decisionsLog.slice(0, 5)).map((d) => (
+                    <li key={d.id} className="leading-snug">
+                      <span className="font-mono-tabular text-slate-400">
+                        T{String(d.turn).padStart(2, '0')}
+                      </span>{' '}
+                      <span className="text-[10px] text-amber-300/90 font-semibold">
+                        [{categoryLabel[d.category] ?? d.category}]
+                      </span>{' '}
+                      {d.summary}
+                    </li>
+                  ))}
+                </ul>
+
+                {tr.scenarioChanges.length > 0 && (
+                  <div className="pt-1.5 border-t border-slate-800/60 space-y-1">
+                    <div className="text-[10px] font-semibold text-orange-300">
+                      Alterações críticas do cenário ({tr.scenarioChanges.length})
+                    </div>
+                    <ul className="space-y-0.5 text-[10px] text-slate-400 max-h-24 overflow-y-auto tactical-scroll">
+                      {tr.scenarioChanges.map((sc, idx) => (
+                        <li key={idx} className="leading-snug">
+                          • {sc}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {outcome.commandEvaluation && (
           <div
-            data-testid="traceability-report-section"
-            className="mb-4 bg-[#0E141D] border border-slate-800/90 rounded-md p-3 space-y-2"
+            data-testid="command-evaluation-section"
+            className="mb-4 bg-[#0E141D] border border-sky-500/35 rounded-md p-3 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">
-                Rastreabilidade · Despacho, Recon &amp; Apoios
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-300">
+                Avaliação Pós-Operação · Qualidade de Comando
               </div>
               <span className="font-mono-tabular text-[10px] text-slate-400">
-                Chamado {outcome.traceabilityReport.dispatchSummary.callTime}
+                {outcome.commandEvaluation.operationDurationTurns} turnos (~{outcome.commandEvaluation.operationDurationMinutes} min)
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-xs">
+            <p className="text-xs text-slate-100 leading-snug bg-[#131C28] border border-slate-800 rounded p-2">
+              {outcome.commandEvaluation.decisionQualityVerdict}
+            </p>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
               <div>
-                <div className="text-[10px] text-slate-400">Descobertas</div>
-                <div className="font-mono-tabular font-bold text-sky-200">
-                  {outcome.traceabilityReport.discoveries.length}
+                <div className="text-[10px] text-slate-400">Vítimas loc./salvas</div>
+                <div className="font-mono-tabular font-bold text-slate-100">
+                  {outcome.commandEvaluation.victimsLocated}/{outcome.commandEvaluation.victimsRescued} de{' '}
+                  {outcome.commandEvaluation.victimsTotal}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">Desmentidas</div>
-                <div className="font-mono-tabular font-bold text-amber-300">
-                  {
-                    outcome.traceabilityReport.beliefsOutcome.filter(
-                      (b) => b.status === 'contradicted',
-                    ).length
-                  }
+                <div className="text-[10px] text-slate-400">Dano estrutural</div>
+                <div
+                  className={`font-mono-tabular font-bold ${
+                    outcome.commandEvaluation.structuralDamagePct >= 45 ? 'text-amber-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {outcome.commandEvaluation.structuralDamagePct}%
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">Apoios</div>
-                <div className="font-mono-tabular font-bold text-emerald-300">
-                  {outcome.traceabilityReport.supportsRequested.length}
+                <div className="text-[10px] text-slate-400">Ordens cumpridas</div>
+                <div className="font-mono-tabular font-bold text-sky-300">
+                  {outcome.commandEvaluation.ordersSummary.completed}/{outcome.commandEvaluation.ordersSummary.totalIssued}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-400">Imóvel vizinho</div>
+                <div
+                  className={`font-mono-tabular font-bold ${
+                    outcome.commandEvaluation.neighborStatus === 'atingido'
+                      ? 'text-red-400'
+                      : outcome.commandEvaluation.neighborStatus === 'preservado'
+                        ? 'text-emerald-300'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  {outcome.commandEvaluation.neighborStatus === 'atingido'
+                    ? 'Atingido'
+                    : outcome.commandEvaluation.neighborStatus === 'preservado'
+                      ? 'Preservado'
+                      : 'N/A'}
                 </div>
               </div>
             </div>
 
-            {outcome.traceabilityReport.preparation.extraEquipmentAssigned.length > 0 && (
-              <div className="text-[11px] text-slate-300">
-                <span className="text-slate-400">Extras da ABT:</span>{' '}
-                {outcome.traceabilityReport.preparation.extraEquipmentAssigned.join(' · ')}
-              </div>
-            )}
-
-            {outcome.traceabilityReport.supportsRequested.length > 0 && (
-              <div className="text-[11px] text-slate-300">
-                <span className="text-slate-400">Apoios acionados:</span>{' '}
-                {outcome.traceabilityReport.supportsRequested
-                  .map(
-                    (s) =>
-                      `${s.name} (${
-                        s.arrivedTurn !== null
-                          ? `chegou T${String(s.arrivedTurn).padStart(2, '0')}`
-                          : 'a caminho'
-                      })`,
-                  )
-                  .join(' · ')}
-              </div>
-            )}
-
-            <button
-              type="button"
-              data-testid="toggle-trace-timeline-btn"
-              onClick={() => setShowFullTimeline((v) => !v)}
-              className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer"
-            >
-              {showFullTimeline
-                ? 'Ocultar cronologia operacional'
-                : `Ver cronologia operacional (${outcome.traceabilityReport.decisionsLog.length} registros)`}
-            </button>
-
-            {showFullTimeline && (
-              <ul className="space-y-1 text-[11px] text-slate-300 max-h-36 overflow-y-auto tactical-scroll pt-1.5 border-t border-slate-800">
-                {outcome.traceabilityReport.decisionsLog.map((d) => (
-                  <li key={d.id} className="leading-snug">
-                    <span className="font-mono-tabular text-slate-400">
-                      T{String(d.turn).padStart(2, '0')}
-                    </span>{' '}
-                    · {d.summary}
-                  </li>
+            {outcome.commandEvaluation.priorityEvaluations.length > 0 && (
+              <div className="space-y-1 pt-1.5 border-t border-slate-800">
+                <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">
+                  Coerência com Prioridades Declaradas
+                </div>
+                {outcome.commandEvaluation.priorityEvaluations.map((pe) => (
+                  <div
+                    key={pe.priorityId}
+                    className="flex items-start justify-between gap-2 text-[11px] bg-[#0B1017] border border-slate-800/80 rounded px-2 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-200">{pe.label}:</span>{' '}
+                      <span className="text-slate-300">{pe.evidence}</span>
+                    </div>
+                    <span
+                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
+                        pe.outcome === 'atendida'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                          : pe.outcome === 'parcial'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : 'bg-red-500/15 text-red-300 border-red-500/40'
+                      }`}
+                    >
+                      {pe.outcome === 'atendida'
+                        ? 'Atendida'
+                        : pe.outcome === 'parcial'
+                          ? 'Parcial'
+                          : 'Comprometida'}
+                    </span>
+                  </div>
                 ))}
-              </ul>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-800 text-[11px]">
+              <div>
+                <div className="text-[10px] font-semibold text-emerald-300 uppercase mb-1">
+                  Objetivos Cumpridos
+                </div>
+                <ul className="space-y-0.5 text-slate-300">
+                  {outcome.commandEvaluation.objectivesMet.map((item, i) => (
+                    <li key={i}>• {item}</li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold text-amber-300 uppercase mb-1">
+                  Pontos a Aprimorar / Não Cumpridos
+                </div>
+                <ul className="space-y-0.5 text-slate-300">
+                  {[
+                    ...outcome.commandEvaluation.objectivesUnmet,
+                    ...outcome.commandEvaluation.improvements,
+                  ]
+                    .slice(0, 4)
+                    .map((item, i) => (
+                      <li key={i}>• {item}</li>
+                    ))}
+                </ul>
+              </div>
+            </div>
+
+            {outcome.commandEvaluation.criticalOccurrences.length > 0 && (
+              <div className="pt-1.5 border-t border-slate-800 text-[11px]">
+                <div className="text-[10px] font-semibold text-red-300 uppercase mb-1">
+                  Ocorrências Críticas Registradas
+                </div>
+                <ul className="space-y-0.5 text-slate-300 max-h-24 overflow-y-auto tactical-scroll">
+                  {outcome.commandEvaluation.criticalOccurrences.slice(0, 5).map((occ, i) => (
+                    <li key={i}>• {occ}</li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
         )}
