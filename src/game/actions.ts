@@ -35,6 +35,7 @@ import {
   GridPos,
   HoseLineState,
   TacticalGameState,
+  Tile,
   WaterSourceKind,
 } from './types';
 import { recomputeVisibility } from './visibility';
@@ -692,8 +693,15 @@ export function performFightFire(
       nextFf.heat = Math.max(0, nextFf.heat - 10);
     }
     if (nextTile.fire === 0) {
-      nextTile.ember =
-        !hasOverhaul && tool === 'hose' && prevLevel >= 3 && nextFf.specialty !== 'firefighting';
+      const leavesResidualEmber =
+        !hasOverhaul &&
+        ((tool === 'hose' && prevLevel >= 3 && nextFf.specialty !== 'firefighting') ||
+          (tool === 'extinguisher' && prevLevel >= 3));
+      nextTile.ember = leavesResidualEmber;
+      if (!leavesResidualEmber) {
+        const coolDuration = tool === 'hose' ? 2 : 1;
+        nextTile.cooledTurns = Math.max(nextTile.cooledTurns ?? 0, coolDuration);
+      }
       nextTile.smoke = Math.max(0, nextTile.smoke - (hasJetControl ? 2 : 1));
       if (hasJetControl) {
         for (const dir of CARDINAL_DIRS) {
@@ -705,19 +713,29 @@ export function performFightFire(
         }
       }
       msg = nextTile.ember
-        ? `${nextFf.callsign} abateu chamas com ${nextItem.shortName} (brasas residuais permanecem).${shockNote}`
-        : `${nextFf.callsign} extinguiu o foco de incêndio com ${nextItem.shortName}!${shockNote}`;
+        ? `${nextFf.callsign} abateu chamas com ${nextItem.shortName} (brasas residuais permanecem — realize rescaldo para estabilizar).${shockNote}`
+        : tool === 'hose'
+          ? `${nextFf.callsign} extinguiu e resfriou o foco com ${nextItem.shortName} (área estabilizada por 2 turnos)!${shockNote}`
+          : `${nextFf.callsign} extinguiu o foco de incêndio com ${nextItem.shortName}!${shockNote}`;
     } else {
-      msg = `${nextFf.callsign} reduziu as chamas de Nv.${prevLevel} para Nv.${nextTile.fire} com ${nextItem.shortName}.${shockNote}`;
+      if (tool === 'hose') {
+        nextTile.cooledTurns = Math.max(nextTile.cooledTurns ?? 0, 1);
+      }
+      msg =
+        tool === 'hose'
+          ? `${nextFf.callsign} reduziu as chamas de Nv.${prevLevel} para Nv.${nextTile.fire} e resfriou a zona com ${nextItem.shortName}.${shockNote}`
+          : `${nextFf.callsign} reduziu as chamas de Nv.${prevLevel} para Nv.${nextTile.fire} com ${nextItem.shortName}.${shockNote}`;
     }
   } else {
     nextTile.ember = false;
+    const coolDuration = tool === 'hose' ? 2 : 1;
+    nextTile.cooledTurns = Math.max(nextTile.cooledTurns ?? 0, coolDuration);
     nextTile.smoke = Math.max(0, nextTile.smoke - 1);
     metrics.embersCleared += 1;
     if (hasOverhaul) {
       nextFf.heat = Math.max(0, nextFf.heat - 10);
     }
-    msg = `${nextFf.callsign} eliminou foco de reignição (rescaldo completo).${shockNote}`;
+    msg = `${nextFf.callsign} eliminou brasas e resfriou a área (rescaldo completo · estabilizada por ${coolDuration} turno(s)).${shockNote}`;
   }
 
   const finalMsg = `${msg}${waterNote}`;
@@ -799,13 +817,16 @@ export function performProtect(state: TacticalGameState, ffId: string, target: G
   const hasMasterLine = Boolean(nextFf.perks?.includes('comb_master_line'));
   const turns = (nextFf.perks?.includes('veteran_hose') ? 2 : 1) + (hasMasterLine ? 2 : 0);
   nextTile.protectedTurns = Math.max(nextTile.protectedTurns ?? 0, turns);
+  if (useHose) {
+    nextTile.cooledTurns = Math.max(nextTile.cooledTurns ?? 0, turns);
+  }
   nextTile.ember = false;
   if (nextTile.fire > 0) {
     nextTile.fire = Math.max(0, nextTile.fire - (hasMasterLine ? 2 : 1));
   }
   ensureMetrics(nextFf).containmentPlaced += 1;
 
-  const msg = `${nextFf.callsign} estabeleceu Linha de Contenção por ${turns} turno(s) — bloqueia avanço do fogo (-1 PA).${waterNote}`;
+  const msg = `${nextFf.callsign} estabeleceu Linha de Contenção${useHose ? ' e resfriamento' : ''} por ${turns} turno(s) — bloqueia avanço do fogo (-1 PA).${waterNote}`;
   appendLog(next, msg);
   return {
     state: recomputeVisibility(next),
@@ -945,18 +966,34 @@ export function performToggleEdge(state: TacticalGameState, ffId: string, adjace
   nextFf.ap -= 1;
 
   let msg = '';
+  let openedNow = false;
   if (nextEdge.kind === 'door') {
     nextEdge.doorState = nextEdge.doorState === 'closed' ? 'open' : 'closed';
-    msg =
-      nextEdge.doorState === 'open'
-        ? `${nextFf.callsign} abriu a porta (-1 PA).`
-        : `${nextFf.callsign} fechou a porta para conter fumaça e chamas (-1 PA).`;
+    openedNow = nextEdge.doorState === 'open';
+    msg = openedNow
+      ? `${nextFf.callsign} abriu a porta (-1 PA).`
+      : `${nextFf.callsign} fechou a porta para conter fumaça e chamas (-1 PA).`;
   } else if (nextEdge.kind === 'window') {
     nextEdge.windowState = nextEdge.windowState === 'closed' ? 'open' : 'closed';
-    msg =
-      nextEdge.windowState === 'open'
-        ? `${nextFf.callsign} abriu a janela para ventilação e acesso (-1 PA).`
-        : `${nextFf.callsign} fechou a janela (-1 PA).`;
+    openedNow = nextEdge.windowState === 'open';
+    msg = openedNow
+      ? `${nextFf.callsign} abriu a janela para ventilação e acesso (-1 PA).`
+      : `${nextFf.callsign} fechou a janela (-1 PA).`;
+  }
+
+  if (openedNow) {
+    const ffTile = next.tiles[nextFf.pos.y][nextFf.pos.x];
+    const otherTile = next.tiles[adjacentPos.y][adjacentPos.x];
+    const isInterior = (rt: Tile['roomType']) => rt !== 'exterior' && rt !== 'safe_zone' && rt !== 'porch';
+    if (otherTile.smoke >= 2 && ffTile.smoke === 0 && isInterior(ffTile.roomType)) {
+      ffTile.smoke = 1;
+      msg += ' Fumaça avançou pelo acesso aberto.';
+    } else if (ffTile.smoke >= 2 && otherTile.smoke === 0 && isInterior(otherTile.roomType)) {
+      otherTile.smoke = 1;
+    }
+    if (otherTile.fire >= 2 || ffTile.fire >= 2) {
+      msg += ' Atenção: entrada de oxigênio pode alimentar chamas ativas neste cômodo!';
+    }
   }
 
   const hoseAlerts =
@@ -1056,11 +1093,25 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
   const edge = next.edges[key];
   if (!edge) return fail(state, 'Nenhum obstáculo para arrombar nessa direção.');
 
+  const applyBreachSpill = (baseMsg: string): string => {
+    const ffTile = next.tiles[nextFf.pos.y][nextFf.pos.x];
+    const isInterior = (rt: Tile['roomType']) => rt !== 'exterior' && rt !== 'safe_zone' && rt !== 'porch';
+    let extra = '';
+    if (targetTile.smoke >= 2 && ffTile.smoke === 0 && isInterior(ffTile.roomType)) {
+      ffTile.smoke = 1;
+      extra += ' Fumaça extravasou pela abertura.';
+    }
+    if (targetTile.fire >= 2 || ffTile.fire >= 2) {
+      extra += ' Atenção: entrada de oxigênio pode alimentar chamas ativas!';
+    }
+    return `${baseMsg}${extra}`;
+  };
+
   if (edge.kind === 'door' && (edge.doorState === 'locked' || edge.doorState === 'closed')) {
     edge.doorState = 'breached';
     nextFf.ap -= cost;
     ensureMetrics(nextFf).accessesBreached += 1;
-    const msg = `${nextFf.callsign} arrombou a porta trancada (-${cost} PA)!`;
+    const msg = applyBreachSpill(`${nextFf.callsign} arrombou a porta trancada (-${cost} PA)!`);
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }
@@ -1069,7 +1120,7 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     edge.windowState = 'broken';
     nextFf.ap -= cost;
     ensureMetrics(nextFf).accessesBreached += 1;
-    const msg = `${nextFf.callsign} rompeu a janela para ventilação e acesso alternativo (-${cost} PA).`;
+    const msg = applyBreachSpill(`${nextFf.callsign} rompeu a janela para ventilação e acesso alternativo (-${cost} PA).`);
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }
@@ -1088,7 +1139,7 @@ export function performBreach(state: TacticalGameState, ffId: string, targetPos:
     }
     nextFf.ap -= cost;
     ensureMetrics(nextFf).accessesBreached += 1;
-    const msg = `${nextFf.callsign} rompeu a divisória interna criando acesso alternativo (-${cost} PA).`;
+    const msg = applyBreachSpill(`${nextFf.callsign} rompeu a divisória interna criando acesso alternativo (-${cost} PA).`);
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'breach', fxPos: targetPos };
   }

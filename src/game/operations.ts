@@ -887,6 +887,14 @@ export function pushRadioMessage(
   severity: RadioMessage['severity'] = 'info',
   pos?: GridPos,
 ): OperationsState {
+  // Deduplicate identical messages within the same turn & sender channel
+  if (
+    ops.radioMessages.some(
+      (m) => m.turn === turn && m.sender === sender && m.text === text,
+    )
+  ) {
+    return ops;
+  }
   const msg: RadioMessage = {
     id: `rad_${turn}_${ops.radioMessages.length + 1}_${sender}`,
     turn,
@@ -1187,6 +1195,7 @@ export function evaluateReconnaissance(
               : tile.smoke >= 2
                 ? 'fumaça densa acumulada'
                 : 'ambiente parcialmente visível';
+        const hasSpreadInCorridor = tile.fire > 0 || tile.smoke >= 2;
         addDiscovery(
           `room_${tile.roomId}`,
           tile.fire > 0 ? 'fire_spread' : 'blocked_route',
@@ -1194,14 +1203,14 @@ export function evaluateReconnaissance(
           `Reconhecimento visual em ${roomName} (${fireDesc}).`,
           pos,
           tile.fire >= 2 ? 'warning' : 'info',
-          tile.roomId === 'hallway' || tile.roomId === 'central_corridor'
+          hasSpreadInCorridor && (tile.roomId === 'hallway' || tile.roomId === 'central_corridor')
             ? state.mission.id === 'residencia_almeida'
               ? 'res_small_fire'
               : state.mission.id === 'condominio_acacias'
                 ? 'cond_corridor_clear'
                 : undefined
             : undefined,
-          tile.fire > 0 || tile.smoke >= 2
+          hasSpreadInCorridor
             ? `Fumaça/fogo já avançou para ${roomName}, contrariando o relato inicial.`
             : undefined,
         );
@@ -1592,7 +1601,9 @@ export function advanceOperationsTurn(
       nextOps.ambulanceActive = true;
       // Immediately receive any rescued victims for specialized care
       nextState.pois = nextState.pois.map((p) =>
-        p.kind === 'victim' && p.rescued ? { ...p, referredForCare: true, stabilized: true } : p,
+        p.kind === 'victim' && p.rescued
+          ? { ...p, referredForCare: true, stabilized: true, bleeding: false, hemorrhageControlled: true }
+          : p,
       );
       const arrivalText =
         'Ambulância USA/SAMU posicionada na Zona Segura! Vítimas evacuadas têm recepção clínica imediata e militares descansando recuperam vigor.';
@@ -1604,6 +1615,11 @@ export function advanceOperationsTurn(
       const max = nextState.waterSystem.truckMaxWaterLiters;
       const added = Math.min(1200, max - before);
       nextState.waterSystem.truckWaterLiters = Math.min(max, before + 1200);
+      nextState.waterSystem.hoseLines = nextState.waterSystem.hoseLines.map((l) =>
+        l.sourceKind === 'truck' && l.status === 'no_water' && nextState.waterSystem.truckWaterLiters > 0
+          ? { ...l, status: 'connected', statusReason: undefined }
+          : l,
+      );
       nextState.waterSystem.telemetry = {
         ...nextState.waterSystem.telemetry,
         refillsCount: nextState.waterSystem.telemetry.refillsCount + 1,
@@ -1656,7 +1672,7 @@ export function advanceOperationsTurn(
     }
   }
 
-  // 2. Ongoing effects of on-scene supports
+  // 2. Ongoing effects of on-scene supports (strictly once per turn!)
   if (nextOps.ambulanceActive) {
     // Firefighters resting in safe zone recover minor fatigue/health when USA ambulance is on scene
     nextState.firefighters = nextState.firefighters.map((ff) => {
@@ -1679,6 +1695,11 @@ export function advanceOperationsTurn(
     const max = nextState.waterSystem.truckMaxWaterLiters;
     if (prev < max) {
       nextState.waterSystem.truckWaterLiters = Math.min(max, prev + 300);
+      nextState.waterSystem.hoseLines = nextState.waterSystem.hoseLines.map((l) =>
+        l.sourceKind === 'truck' && l.status === 'no_water' && nextState.waterSystem.truckWaterLiters > 0
+          ? { ...l, status: 'connected', statusReason: undefined }
+          : l,
+      );
     }
     nextOps.tankerReserveTurns = (nextOps.tankerReserveTurns ?? 1) - 1;
   }
@@ -1700,14 +1721,21 @@ export function advanceOperationsTurn(
     );
   }
 
-  // 4. Record major environmental scenario changes for traceability & radio
+  // 4. Record major emergent environmental & operational changes for traceability & radio (deduplicated)
   for (const ev of turnEvents) {
+    const isCriticalStructure = ev.kind === 'structure_damage' && ev.severity === 'critical';
     if (
       ev.kind === 'flashover' ||
       ev.kind === 'gas_explosion' ||
       ev.kind === 'neighbor_spread' ||
       ev.kind === 'rubble_fall' ||
-      ev.kind === 'water_empty'
+      ev.kind === 'water_empty' ||
+      ev.kind === 'hose_damaged' ||
+      ev.kind === 'ventilation_surge' ||
+      ev.kind === 'door_burned' ||
+      ev.kind === 'firefighter_down' ||
+      ev.kind === 'victim_lost' ||
+      isCriticalStructure
     ) {
       const line = `Turno ${String(nextState.turn).padStart(2, '0')}: ${ev.label} — ${ev.detail}`;
       if (!nextOps.scenarioChanges.includes(line)) {

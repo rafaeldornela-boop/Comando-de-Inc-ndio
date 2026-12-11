@@ -445,8 +445,11 @@ export function evaluateMissionOutcome(state: TacticalGameState): TacticalGameSt
 export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
   if (state.phase !== 'playing') return state;
 
+  // 1. Environmental evolution: embers/cooling, fire, ventilation, gas, electrical sparks, structure & smoke
   const fireStep = simulateFireAndSmokeTurn(state);
-  const hazardStep = simulateHazardsTurn(fireStep.state);
+  // 2. Human consequences on the freshly updated environment + immediate collapse/blast impacts
+  const hazardStep = simulateHazardsTurn(fireStep.state, fireStep.events);
+  // 3. Water supply, hydrant auto-refills & hose line integrity against updated fire/rubble/edges
   const waterStep = simulateWaterSystemTurn(hazardStep.state);
 
   const allEvents = [...fireStep.events, ...hazardStep.events, ...waterStep.events];
@@ -470,9 +473,11 @@ export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
     if (firstOp) next.selectedFirefighterId = firstOp.id;
   }
 
+  // 4. External supports, radio updates & scenario change traceability (strictly ONCE per turn)
   next = advanceOperationsTurn(next, allEvents);
-  next = advanceOperationsTurn(next, allEvents);
+  // 5. Recompute visibility & progressive reconnaissance against updated smoke/walls/doors
   next = recomputeVisibility(next);
+  // 6. Evaluate mission win/loss outcome
   next = evaluateMissionOutcome(next);
   return next;
 }

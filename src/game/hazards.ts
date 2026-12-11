@@ -1,17 +1,21 @@
 import {
   computeFirefighterMaxAp,
   computeFirefighterOperationalCondition,
+  deriveVictimClinicalCondition,
   simulateVictimsTurn,
 } from './humanFactors';
-import { CARDINAL_DIRS, getEdge, inBounds, isEdgeVenting, isSafeZoneTile } from './map';
+import { CARDINAL_DIRS, getEdge, inBounds, isEdgeVenting, isSafeZoneTile, manhattan, posEqual } from './map';
 import { Firefighter, PointOfInterest, TacticalGameState, TurnEvent } from './types';
 
 /**
  * Applies environmental hazards (smoke inhalation, EPR air consumption, gas toxicity,
- * electrical shock, heat exposure, operational overload, injury/incapacitation, and
- * victim clinical/behavioral evolution) at turn end.
+ * electrical shock, heat exposure, direct collapse/blast impacts, operational overload,
+ * injury/incapacitation, and victim clinical/behavioral evolution) at turn end.
  */
-export function simulateHazardsTurn(state: TacticalGameState): {
+export function simulateHazardsTurn(
+  state: TacticalGameState,
+  envEvents: TurnEvent[] = [],
+): {
   state: TacticalGameState;
   events: TurnEvent[];
 } {
@@ -25,6 +29,75 @@ export function simulateHazardsTurn(state: TacticalGameState): {
     perks: ff.perks ? [...ff.perks] : [],
     equipment: ff.equipment.map((eq) => ({ ...eq })),
   }));
+
+  // 0. Direct traumatic / blast impacts from sudden collapses, wall ruptures, flashovers & gas explosions
+  const impactEvents = envEvents.filter(
+    (ev) =>
+      ev.kind === 'rubble_fall' ||
+      ev.kind === 'flashover' ||
+      ev.kind === 'gas_explosion' ||
+      (ev.kind === 'structure_damage' && ev.severity === 'critical'),
+  );
+  for (const ev of impactEvents) {
+    const isBlast = ev.kind === 'flashover' || ev.kind === 'gas_explosion';
+    const isCollapse = ev.kind === 'rubble_fall' || ev.kind === 'structure_damage';
+
+    for (const ff of firefighters) {
+      if (ff.status === 'incapacitated') continue;
+      const dist = manhattan(ff.pos, ev.pos);
+      const onTile = posEqual(ff.pos, ev.pos);
+      const adjacentExposed =
+        isBlast && dist === 1 && isEdgeVenting(getEdge(state.edges, ff.pos, ev.pos));
+      if (!onTile && !adjacentExposed) continue;
+
+      const trauma = onTile ? (isBlast ? 24 : 18) : 12;
+      ff.health = Math.max(0, ff.health - trauma);
+      ff.exhaustion = Math.min(100, ff.exhaustion + (onTile ? 18 : 10));
+      if (isBlast) {
+        ff.heat = Math.min(100, ff.heat + (onTile ? 28 : 16));
+      }
+      seq += 1;
+      events.push({
+        id: `h${state.turn}_${seq}`,
+        kind: 'firefighter_hazard',
+        pos: { ...ff.pos },
+        label: isCollapse ? `${ff.callsign}: Atingido por desabamento!` : `${ff.callsign}: Onda de explosão!`,
+        detail: isCollapse
+          ? `${ff.name} foi atingido por queda de alvenaria/escombros no colapso estrutural.`
+          : `${ff.name} sofreu impacto térmico e deslocamento de ar na explosão.`,
+        severity: 'critical',
+      });
+    }
+
+    for (const poi of pois) {
+      if (poi.kind !== 'victim' || poi.rescued || poi.lost || poi.carriedBy) continue;
+      const dist = manhattan(poi.pos, ev.pos);
+      const onTile = posEqual(poi.pos, ev.pos);
+      const adjacentExposed =
+        isBlast && dist === 1 && isEdgeVenting(getEdge(state.edges, poi.pos, ev.pos));
+      if (!onTile && !adjacentExposed) continue;
+
+      poi.health = Math.max(1, poi.health - (onTile ? 18 : 10));
+      if (isCollapse && onTile) {
+        poi.trappedInRubble = true;
+        poi.behaviorState = 'trapped';
+        poi.bleeding = true;
+      }
+      poi.clinicalCondition = deriveVictimClinicalCondition(poi);
+      seq += 1;
+      events.push({
+        id: `h${state.turn}_${seq}`,
+        kind: 'victim_worsened',
+        pos: { ...poi.pos },
+        label: isCollapse && onTile ? 'Vítima presa em escombros!' : 'Vítima atingida!',
+        detail:
+          isCollapse && onTile
+            ? `${poi.revealed ? poi.name : 'Vítima no interior'} ficou presa sob escombros do desabamento e exige salvamento técnico.`
+            : `${poi.revealed ? poi.name : 'Vítima no interior'} sofreu agravamento após a explosão no setor.`,
+        severity: 'critical',
+      });
+    }
+  }
 
   for (const ff of firefighters) {
     const tile = state.tiles[ff.pos.y][ff.pos.x];
@@ -127,7 +200,8 @@ export function simulateHazardsTurn(state: TacticalGameState): {
       });
     }
 
-    // 2. Heat & direct fire exposure
+    // 2. Heat & direct fire exposure (cooled/protected floor halves radiant heat from adjacent flames)
+    const onCooledFloor = (tile.cooledTurns ?? 0) > 0 || (tile.protectedTurns ?? 0) > 0;
     if (tile.fire >= 1) {
       const heatAdd = tile.fire === 1 ? 22 : tile.fire === 2 ? 38 : 55;
       const burnDmg = tile.fire === 1 ? 14 : tile.fire === 2 ? 26 : 42;
@@ -143,7 +217,8 @@ export function simulateHazardsTurn(state: TacticalGameState): {
         severity: 'critical',
       });
     } else if (adjacentMaxFire >= 2) {
-      ff.heat = Math.min(100, ff.heat + (adjacentMaxFire === 3 ? 24 : 12));
+      const radHeat = adjacentMaxFire === 3 ? 24 : 12;
+      ff.heat = Math.min(100, ff.heat + (onCooledFloor ? Math.round(radHeat * 0.5) : radHeat));
       if (ff.heat >= 75) {
         ff.health = Math.max(0, ff.health - 10);
         seq += 1;
@@ -160,7 +235,7 @@ export function simulateHazardsTurn(state: TacticalGameState): {
       ff.heat = Math.max(0, ff.heat - 25);
       ff.exhaustion = Math.max(0, ff.exhaustion - 20);
     } else {
-      ff.heat = Math.max(0, ff.heat - 8);
+      ff.heat = Math.max(0, ff.heat - (onCooledFloor ? 14 : 8));
     }
 
     // Prolonged carrying overload (aph_rapid_evac mitigates carry fatigue)

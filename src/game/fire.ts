@@ -84,7 +84,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
   const prevSmoke: number[][] = state.tiles.map((row) => row.map((t) => t.smoke));
   const prevGas: number[][] = state.tiles.map((row) => row.map((t) => t.gas ?? 0));
 
-  // Helper: check if a room has an open/broken exterior window or open exterior door (ventilation)
+  // Helper: check if a room has an open/broken exterior window, exterior door, or breached exterior wall
   const isOpenAirType = (rt: Tile['roomType']) =>
     rt === 'exterior' || rt === 'safe_zone' || rt === 'porch' || rt === 'forecourt' || rt === 'vegetation';
   const roomVentilation = new Map<string, boolean>();
@@ -101,17 +101,30 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
     }
   }
 
-  // 1. Ember reignition check (blocked if protected by containment line!)
+  // Snapshot per-room initial fire and smoke accumulation to evaluate ventilation trade-offs
+  const roomInitialFire = new Map<string, number>();
+  const roomInitialMaxSmoke = new Map<string, number>();
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      const t = tiles[y][x];
+      if (prevFire[y][x] > 0) {
+        roomInitialFire.set(t.roomId, (roomInitialFire.get(t.roomId) ?? 0) + 1);
+      }
+      roomInitialMaxSmoke.set(t.roomId, Math.max(roomInitialMaxSmoke.get(t.roomId) ?? 0, prevSmoke[y][x]));
+    }
+  }
+
+  // 1. Ember reignition check (blocked if protected by containment line OR recently cooled!)
   for (let y = 0; y < state.height; y++) {
     for (let x = 0; x < state.width; x++) {
       const tile = tiles[y][x];
       if (tile.fire === 0 && tile.ember) {
-        if ((tile.protectedTurns ?? 0) > 0) {
+        if ((tile.protectedTurns ?? 0) > 0 || (tile.cooledTurns ?? 0) > 0) {
           tile.ember = false;
           continue;
         }
         const isVented = roomVentilation.get(tile.roomId) ?? false;
-        const reigniteChance = 0.28 + combustibleSpreadBonus(tile.combustible) + (isVented ? 0.12 : 0);
+        const reigniteChance = 0.28 + combustibleSpreadBonus(tile.combustible) + (isVented ? 0.14 : 0);
         if (rand() < Math.max(0.15, reigniteChance)) {
           tile.fire = 1;
           tile.ember = false;
@@ -130,6 +143,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
 
   // 2. Fire intensification & spread
   const pendingFireIncrease: Array<{ x: number; y: number; level: number; from: GridPos }> = [];
+  const wallBrokenRooms = new Set<string>();
 
   for (let y = 0; y < state.height; y++) {
     for (let x = 0; x < state.width; x++) {
@@ -138,19 +152,33 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
 
       const tile = tiles[y][x];
       const isVented = roomVentilation.get(tile.roomId) ?? false;
+      const isSuppressed = (tile.protectedTurns ?? 0) > 0 || (tile.cooledTurns ?? 0) > 0;
+      const roomWasSmokeHeavy = (roomInitialMaxSmoke.get(tile.roomId) ?? 0) >= 2;
 
-      // Intensify on fuel-rich tiles (suppressed if tile is under wet containment)
-      if (f < 3 && tile.combustible !== 'none' && (tile.protectedTurns ?? 0) <= 0) {
-        const growChance = 0.22 + combustibleSpreadBonus(tile.combustible) + (isVented ? 0.15 : 0);
+      // Intensify on fuel-rich tiles (suppressed if tile is under wet containment or cooling)
+      if (f < 3 && tile.combustible !== 'none' && !isSuppressed) {
+        // Venting an enclosed smoke-logged active fire feeds oxygen and can trigger a draft flare-up!
+        const draftSurgeBonus = isVented ? (f >= 2 && roomWasSmokeHeavy ? 0.30 : 0.18) : 0;
+        const growChance = Math.min(0.92, 0.22 + combustibleSpreadBonus(tile.combustible) + draftSurgeBonus);
         if (rand() < growChance) {
           tiles[y][x].fire = Math.min(3, tiles[y][x].fire + 1);
-          pushEvent(
-            'fire_intensify',
-            { x, y },
-            `Chamas Nv.${tiles[y][x].fire}`,
-            `Incêndio ganhou força na área (${x + 1},${y + 1}).`,
-            tiles[y][x].fire >= 3 ? 'critical' : 'warning',
-          );
+          if (isVented && f >= 2 && roomWasSmokeHeavy && tiles[y][x].fire >= 3) {
+            pushEvent(
+              'ventilation_surge',
+              { x, y },
+              'Alimentação por ventilação!',
+              `Entrada de oxigênio intensificou o foco em (${x + 1},${y + 1}) para Nv.${tiles[y][x].fire}!`,
+              'critical',
+            );
+          } else {
+            pushEvent(
+              'fire_intensify',
+              { x, y },
+              `Chamas Nv.${tiles[y][x].fire}`,
+              `Incêndio ganhou força na área (${x + 1},${y + 1}).`,
+              tiles[y][x].fire >= 3 ? 'critical' : 'warning',
+            );
+          }
         }
       }
 
@@ -164,7 +192,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           'flashover',
           { x, y },
           'Explosão / Flashover!',
-          `Material inflamável explodiu! Chamas se alastraram e geraram escombros.`,
+          `Material inflamável explodiu em (${x + 1},${y + 1})! Chamas se alastraram e geraram escombros.`,
           'critical',
         );
         for (const dir of CARDINAL_DIRS) {
@@ -174,6 +202,17 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           const edge = getEdge(edges, { x, y }, { x: nx, y: ny });
           if (edge?.kind === 'wall' && edge.wallDamage < 2) {
             edge.wallDamage = Math.min(2, edge.wallDamage + 1);
+            if (edge.wallDamage >= 2) {
+              wallBrokenRooms.add(tile.roomId);
+              wallBrokenRooms.add(tiles[ny][nx].roomId);
+              pushEvent(
+                'structure_damage',
+                { x, y },
+                'Parede rompeu!',
+                `Explosão rompeu a divisória em (${x + 1},${y + 1}), conectando os ambientes.`,
+                'critical',
+              );
+            }
           }
           if (tiles[ny][nx].roomType !== 'exterior' && tiles[ny][nx].roomType !== 'safe_zone') {
             pendingFireIncrease.push({ x: nx, y: ny, level: 2, from: { x, y } });
@@ -200,7 +239,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
               'door_burned',
               { x: nx, y: ny },
               'Porta cedeu!',
-              `O calor intenso rompeu a porta fechada, abrindo passagem para o fogo.`,
+              `O calor intenso rompeu a porta fechada em (${nx + 1},${ny + 1}), abrindo passagem para fogo e fumaça.`,
               'critical',
             );
           }
@@ -212,15 +251,29 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           if (f >= 3 && !edge.isExterior && rand() < 0.30) {
             edge.wallDamage += 1;
             structuralIntegrity = Math.max(0, structuralIntegrity - 1);
-            pushEvent(
-              'structure_damage',
-              { x, y },
-              edge.wallDamage >= 2 ? 'Parede rompeu!' : 'Parede rachada',
-              edge.wallDamage >= 2
-                ? 'Parede interna cedeu ao calor, ligando os cômodos.'
-                : 'Estrutura interna sofreu fissura pelo calor intenso.',
-              edge.wallDamage >= 2 ? 'critical' : 'warning',
-            );
+            if (edge.wallDamage >= 2) {
+              // Real structural failure: wall opens passage between rooms AND drops debris on the burning tile
+              wallBrokenRooms.add(tile.roomId);
+              wallBrokenRooms.add(target.roomId);
+              if (!tile.rubble && !isOpenAirType(tile.roomType)) {
+                tile.rubble = true;
+              }
+              pushEvent(
+                'structure_damage',
+                { x, y },
+                'Parede rompeu!',
+                `Parede interna cedeu ao calor em (${x + 1},${y + 1}), derrubou escombros e abriu passagem entre os cômodos.`,
+                'critical',
+              );
+            } else {
+              pushEvent(
+                'structure_damage',
+                { x, y },
+                'Parede rachada',
+                `Estrutura interna sofreu fissura pelo calor intenso em (${x + 1},${y + 1}).`,
+                'warning',
+              );
+            }
           }
           continue;
         }
@@ -241,10 +294,18 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           continue;
         }
 
+        // Cooled & stabilized tile resists light flames and heavily reduces spread from stronger fires
+        const targetCooled = (target.cooledTurns ?? 0) > 0;
+        if (targetCooled && f <= 1) {
+          continue;
+        }
+
         // Open passage between tiles: calculate spread probability
         if (prevFire[ny][nx] === 0 && target.combustible !== 'none') {
           const base = f === 1 ? 0.14 : f === 2 ? 0.30 : 0.48;
           const targetVented = roomVentilation.get(target.roomId) ?? false;
+          const ventDraftBonus = targetVented || (isVented && f >= 2) ? 0.12 : 0;
+          const cooledPenalty = targetCooled ? -0.35 : 0;
           // Rural vegetation open-air breeze accelerates wildfire spread across dry brush & exposed farm structures
           const vegetationWindBonus =
             tile.roomType === 'vegetation' &&
@@ -252,12 +313,13 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
               ? 0.12
               : 0;
           const spreadChance = Math.min(
-            0.85,
+            0.88,
             Math.max(
-              0.05,
+              targetCooled ? 0.03 : 0.05,
               base +
                 combustibleSpreadBonus(target.combustible) +
-                (targetVented ? 0.10 : 0) +
+                ventDraftBonus +
+                cooledPenalty +
                 vegetationWindBonus,
             ),
           );
@@ -280,6 +342,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
     if (tile.fire < spread.level) {
       tile.fire = spread.level;
       tile.ember = false;
+      tile.cooledTurns = 0;
       tile.smoke = Math.min(3, Math.max(tile.smoke, 1));
       pushEvent(
         'fire_spread',
@@ -295,7 +358,13 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
   for (let y = 0; y < state.height; y++) {
     for (let x = 0; x < state.width; x++) {
       const tile = tiles[y][x];
-      if (tile.electrified && tile.fire === 0 && (tile.protectedTurns ?? 0) <= 0 && tile.combustible !== 'none') {
+      if (
+        tile.electrified &&
+        tile.fire === 0 &&
+        (tile.protectedTurns ?? 0) <= 0 &&
+        (tile.cooledTurns ?? 0) <= 0 &&
+        tile.combustible !== 'none'
+      ) {
         if (rand() < 0.22) {
           tile.fire = 1;
           tile.smoke = Math.min(3, tile.smoke + 1);
@@ -363,6 +432,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         tile.fire = 3;
         tile.smoke = 3;
         tile.rubble = true;
+        tile.cooledTurns = 0;
         structuralIntegrity = Math.max(0, structuralIntegrity - 3);
         pushEvent(
           'gas_explosion',
@@ -377,10 +447,15 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           const nx = x + dir.x;
           const ny = y + dir.y;
           if (!inBounds(state, nx, ny)) continue;
+          const edge = getEdge(edges, { x, y }, { x: nx, y: ny });
+          if (edge?.kind === 'wall' && !edge.isExterior && edge.wallDamage < 2) {
+            edge.wallDamage = Math.min(2, edge.wallDamage + 1);
+          }
           const nb = tiles[ny][nx];
           if (nb.roomType !== 'exterior' && nb.roomType !== 'safe_zone' && (nb.protectedTurns ?? 0) <= 0) {
             nb.fire = Math.max(nb.fire, 2);
             nb.gas = 0;
+            nb.cooledTurns = 0;
           }
         }
       }
@@ -406,7 +481,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
       if (tile.fire >= 3) {
         tile.structuralDamage = Math.min(3, tile.structuralDamage + 1);
         fireStructuralHits += 1;
-        if (tile.structuralDamage >= 3 && !tile.rubble && rand() < 0.35) {
+        if (tile.structuralDamage >= 3 && !tile.rubble && !isOpenAirType(tile.roomType) && rand() < 0.35) {
           tile.rubble = true;
           pushEvent(
             'rubble_fall',
@@ -427,7 +502,28 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
     structuralIntegrity = Math.max(0, structuralIntegrity - delta);
   }
 
-  // 4. Dynamic Smoke Generation, Accumulation & Ventilation
+  // Recompute which rooms still have active flames AFTER spread/ignition, and allow newly broken walls to share ventilation
+  const roomActiveFireNow = new Map<string, number>();
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      const t = tiles[y][x];
+      if (t.fire > 0) {
+        roomActiveFireNow.set(t.roomId, (roomActiveFireNow.get(t.roomId) ?? 0) + 1);
+      }
+    }
+  }
+  if (wallBrokenRooms.size > 0) {
+    // Re-check exterior ventilation in case an exterior wall or connected room opened up
+    for (const edge of Object.values(edges)) {
+      if (!edge.isExterior || !isEdgeVenting(edge)) continue;
+      const ta = tiles[edge.a.y][edge.a.x];
+      const tb = tiles[edge.b.y][edge.b.x];
+      if (!isOpenAirType(ta.roomType)) roomVentilation.set(ta.roomId, true);
+      if (!isOpenAirType(tb.roomType)) roomVentilation.set(tb.roomId, true);
+    }
+  }
+
+  // 4. Dynamic Smoke Generation, Accumulation, Cross-Room Migration & Ventilation
   for (let y = 0; y < state.height; y++) {
     for (let x = 0; x < state.width; x++) {
       const tile = tiles[y][x];
@@ -435,6 +531,9 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         tile.smoke = Math.max(0, tile.smoke - 1);
         if ((tile.protectedTurns ?? 0) > 0) {
           tile.protectedTurns = Math.max(0, (tile.protectedTurns ?? 0) - 1);
+        }
+        if ((tile.cooledTurns ?? 0) > 0) {
+          tile.cooledTurns = Math.max(0, (tile.cooledTurns ?? 0) - 1);
         }
         continue;
       }
@@ -449,6 +548,9 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         }
         if ((tile.protectedTurns ?? 0) > 0) {
           tile.protectedTurns = Math.max(0, (tile.protectedTurns ?? 0) - 1);
+        }
+        if ((tile.cooledTurns ?? 0) > 0) {
+          tile.cooledTurns = Math.max(0, (tile.cooledTurns ?? 0) - 1);
         }
         continue;
       }
@@ -467,8 +569,9 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         if (!inBounds(state, nx, ny)) continue;
         const edge = getEdge(edges, { x, y }, { x: nx, y: ny });
         if (!isEdgeVenting(edge)) continue;
-        if (prevSmoke[ny][nx] > maxNeighborSmoke) {
-          maxNeighborSmoke = prevSmoke[ny][nx];
+        const neighborSmokeNow = Math.max(prevSmoke[ny][nx], tiles[ny][nx].fire >= 2 ? 2 : tiles[ny][nx].fire === 1 ? 1 : 0);
+        if (neighborSmokeNow > maxNeighborSmoke) {
+          maxNeighborSmoke = neighborSmokeNow;
         }
         if (tiles[ny][nx].fire >= 1) {
           hasActiveFireNeighbor = true;
@@ -476,31 +579,46 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
       }
 
       const isVented = roomVentilation.get(tile.roomId) ?? false;
+      const roomStillHasFire = (roomActiveFireNow.get(tile.roomId) ?? 0) > 0;
 
+      // Smoke migration across open doors, windows, and broken walls
       if (maxNeighborSmoke >= 2 && tile.smoke < maxNeighborSmoke - 1) {
+        tile.smoke = Math.min(3, tile.smoke + 1);
+      } else if (!isVented && maxNeighborSmoke >= 3 && tile.smoke < 2) {
         tile.smoke = Math.min(3, tile.smoke + 1);
       } else if (hasActiveFireNeighbor && tile.smoke < 2 && rand() < 0.65) {
         tile.smoke = Math.min(3, tile.smoke + 1);
       }
 
-      if (!isVented && (tile.fire >= 1 || hasActiveFireNeighbor) && tile.smoke < 3 && rand() < 0.35) {
+      // Enclosed unvented rooms trap and build smoke aggressively when fire is present
+      if (!isVented && (tile.fire >= 1 || hasActiveFireNeighbor || roomStillHasFire) && tile.smoke < 3 && rand() < 0.42) {
         tile.smoke = Math.min(3, tile.smoke + 1);
       }
 
-      if (isVented && tile.fire === 0 && tile.smoke > 0 && rand() < 0.55) {
-        tile.smoke = Math.max(0, tile.smoke - 1);
-        pushEvent(
-          'smoke_vent',
-          { x, y },
-          'Ventilação',
-          `Fumaça dissipou pela abertura externa em (${x + 1},${y + 1}).`,
-          'info',
-        );
+      // Ventilation clears smoke reliably in fire-free rooms when not fed by a denser adjacent plume
+      if (isVented && tile.fire === 0 && tile.smoke > 0) {
+        const shouldClear =
+          !roomStillHasFire && !hasActiveFireNeighbor && tile.smoke >= maxNeighborSmoke
+            ? true
+            : rand() < 0.55;
+        if (shouldClear) {
+          tile.smoke = Math.max(0, tile.smoke - 1);
+          pushEvent(
+            'smoke_vent',
+            { x, y },
+            'Ventilação',
+            `Fumaça dissipou pela abertura externa em (${x + 1},${y + 1}).`,
+            'info',
+          );
+        }
       }
 
-      // Decrement wet containment turns after defending this turn's spread
+      // Decrement wet containment & cooling turns after defending this turn's spread/reignition
       if ((tile.protectedTurns ?? 0) > 0) {
         tile.protectedTurns = Math.max(0, (tile.protectedTurns ?? 0) - 1);
+      }
+      if ((tile.cooledTurns ?? 0) > 0) {
+        tile.cooledTurns = Math.max(0, (tile.cooledTurns ?? 0) - 1);
       }
     }
   }

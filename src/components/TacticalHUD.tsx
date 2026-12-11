@@ -731,12 +731,26 @@ export const TacticalOverlays: React.FC<{
                 <div className="space-y-1.5 border-t border-slate-800 pt-2">
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-400">Incêndio</span>
-                    <span className={inspectedTileObj.fire > 0 ? 'text-orange-300 font-semibold' : 'text-slate-300'}>
+                    <span
+                      className={
+                        inspectedTileObj.fire > 0
+                          ? 'text-orange-300 font-semibold'
+                          : inspectedTileObj.ember
+                            ? 'text-amber-300 font-semibold'
+                            : (inspectedTileObj.protectedTurns ?? 0) > 0 || (inspectedTileObj.cooledTurns ?? 0) > 0
+                              ? 'text-cyan-300 font-semibold'
+                              : 'text-slate-300'
+                      }
+                    >
                       {inspectedTileObj.fire > 0
-                        ? FIRE_LABEL[inspectedTileObj.fire]
+                        ? `${FIRE_LABEL[inspectedTileObj.fire]}${(inspectedTileObj.cooledTurns ?? 0) > 0 ? ' · resfriando' : ''}`
                         : inspectedTileObj.ember
-                          ? 'Brasas (risco de reignição)'
-                          : 'Sem chamas'}
+                          ? 'Brasa residual (risco de reignição)'
+                          : (inspectedTileObj.protectedTurns ?? 0) > 0
+                            ? `Contenção ativa (${inspectedTileObj.protectedTurns}T)`
+                            : (inspectedTileObj.cooledTurns ?? 0) > 0
+                              ? `Área resfriada e estabilizada (${inspectedTileObj.cooledTurns}T)`
+                              : 'Sem chamas'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">

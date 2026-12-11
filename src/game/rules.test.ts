@@ -25,7 +25,15 @@ import {
   toggleFirefighterSquad,
   toggleScba,
 } from './actions';
-import { computeHosePath, getFirefighterHoseLine, getHoseLineLength, TRUCK_SOURCE_ID, WATER_CONFIG } from './water';
+import {
+  computeHosePath,
+  getFirefighterHoseLine,
+  getHoseLineLength,
+  simulateWaterSystemTurn,
+  TRUCK_SOURCE_ID,
+  WATER_CONFIG,
+} from './water';
+import { simulateHazardsTurn } from './hazards';
 import {
   applyMissionOutcomeToCampaign,
   changeFirefighterClassAtStation,
@@ -60,15 +68,6 @@ import {
   isHazardousDropTile,
 } from './contextualAdvisor';
 import { TRAINING_MODULES } from './trainingModules';
-import {
-  ABT_LOCKER_INVENTORY,
-  createDefaultPreparationPlan,
-  getDispatchReportForMission,
-  getRemainingAbtLocker,
-  markAllRadioRead,
-  performRequestSupport,
-  validatePreparationPlan,
-} from './operations';
 import {
   ABT_LOCKER_INVENTORY,
   createDefaultPreparationPlan,
@@ -1973,289 +1972,455 @@ test('water 11: hose line reconnects reliably via ABT, firefighter self-tile, br
   assert.ok(farRes.message.includes('8') || farRes.message.includes('bloqueada'));
 });
 
+// =========================================================================
+// FASE 1: SIMULAÇÃO INTEGRADA 2.0 — TESTES DE INTEGRAÇÃO E REGRESSÃO
+// =========================================================================
 
+test('sim2 1: fire spreads, generates dense smoke in enclosed room, and worsens exposed victim clinical state', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
 
-// --- DESPACHO, PREPARAÇÃO, RECONHECIMENTO, RÁDIO E APOIOS EXTERNOS ---
+  // Place a controlled victim in the enclosed living room next to active fire
+  const victim = state.pois.find((p) => p.kind === 'victim')!;
+  victim.pos = { x: 4, y: 2 };
+  victim.revealed = true;
+  victim.health = 72;
+  victim.smokeExposure = 0;
+  victim.heatExposure = 0;
+  victim.behaviorState = 'incapacitated'; // stays in place so clinical progression is directly measurable
+  victim.clinicalCondition = 'estavel';
 
-test('ops 1: all 6 missions generate realistic CO-193 dispatch reports with unconfirmed details and preliminary beliefs', () => {
-  for (const mission of MISSIONS) {
-    const dispatch = getDispatchReportForMission(mission.config);
-    assert.equal(dispatch.missionId, mission.config.id);
-    assert.ok(dispatch.occurrenceType.length > 8);
-    assert.ok(dispatch.address.length > 8);
-    assert.ok(dispatch.callTime.includes(':'));
-    assert.ok(dispatch.callerOrigin.length > 5);
-    assert.ok(dispatch.callerStatement.length > 20);
-    assert.ok(dispatch.preliminaryVictims.length > 10);
-    assert.ok(dispatch.knownRisks.length >= 2);
-    assert.ok(dispatch.dispatchedResources.length >= 2);
-    assert.ok(dispatch.unconfirmedInfo.length >= 2);
-    assert.ok(dispatch.preliminaryBeliefs.length >= 2);
-    for (const belief of dispatch.preliminaryBeliefs) {
-      assert.equal(belief.status, 'unconfirmed');
+  // Ensure living room (3,1) has intense fire and (4,2) starts clean with open path between them
+  state.tiles[1][3].fire = 3;
+  state.tiles[1][3].smoke = 2;
+  state.tiles[2][3].fire = 2;
+  state.tiles[2][3].smoke = 1;
+  state.tiles[2][4].fire = 0;
+  state.tiles[2][4].smoke = 0;
+
+  const initialHealth = victim.health;
+  const initialSmoke = state.tiles[2][4].smoke;
+
+  // Advance 2 turns so fire/smoke evolve and hazard/victim pipeline runs on updated environment
+  state = endPlayerTurn(state);
+  state = endPlayerTurn(state);
+
+  const afterTile = state.tiles[2][4];
+  const afterVictim = state.pois.find((p) => p.id === victim.id)!;
+
+  assert.ok(afterTile.smoke > initialSmoke, 'Active nearby fire must accumulate smoke onto the victim tile');
+  assert.ok(
+    (afterVictim.smokeExposure ?? 0) > 0 || afterVictim.health < initialHealth,
+    'Victim exposed to newly generated smoke/heat must worsen clinically on the same turn cycle',
+  );
+  assert.ok(afterVictim.health < initialHealth, 'Victim condition must deteriorate under smoke/fire exposure');
+});
+
+test('sim2 2: ventilation clears smoke in fire-free room AND intensifies/feeds active fire in smoke-logged room', () => {
+  // Part A: Fire-free smoke-logged room clears smoke reliably when exterior window is opened
+  const baseA = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  // Clear all fires in living_room so we test pure smoke ventilation
+  for (let y = 0; y < baseA.height; y++) {
+    for (let x = 0; x < baseA.width; x++) {
+      baseA.tiles[y][x].fire = 0;
+      baseA.tiles[y][x].ember = false;
+      baseA.tiles[y][x].smoke = 0;
     }
   }
-});
+  // Living room tiles (3,1) and (3,2) have smoke = 2
+  baseA.tiles[1][3].smoke = 2;
+  baseA.tiles[2][3].smoke = 2;
 
-test('ops 2: preparation plan validates ABT locker stock, prevents impossible configs, and equips real extra tools', () => {
-  const camp = createInitialCampaignState();
-  const plan = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  // Close all exterior openings on living_room for the unvented control
+  const unventedA = structuredClone(baseA);
+  for (const edge of Object.values(unventedA.edges)) {
+    if (edge.isExterior) {
+      if (edge.kind === 'door') edge.doorState = 'closed';
+      if (edge.kind === 'window') edge.windowState = 'closed';
+    }
+  }
+  const ventedA = structuredClone(unventedA);
+  const targetRoomId = ventedA.tiles[1][3].roomId;
+  // Open exterior window on the same room containing (3,1)
+  const extWindow = Object.values(ventedA.edges).find(
+    (e) =>
+      e.isExterior &&
+      (e.kind === 'window' || e.kind === 'door') &&
+      (ventedA.tiles[e.a.y][e.a.x].roomId === targetRoomId ||
+        ventedA.tiles[e.b.y][e.b.x].roomId === targetRoomId),
+  )!;
+  assert.ok(extWindow, `Room ${targetRoomId} must have an exterior door/window for ventilation test`);
+  if (extWindow.kind === 'window') extWindow.windowState = 'open';
+  if (extWindow.kind === 'door') extWindow.doorState = 'open';
 
-  // Default plan is valid
-  const defaultVal = validatePreparationPlan(plan, MISSION_RESIDENCIA_ALMEIDA.config, camp);
-  assert.equal(defaultVal.ok, true);
-  assert.equal(defaultVal.errors.length, 0);
+  const unventedAfterA = endPlayerTurn(unventedA);
+  const ventedAfterA = endPlayerTurn(ventedA);
 
-  // Block < 2 selected firefighters
-  const tooFew = structuredClone(plan);
-  tooFew.selectedRosterIds = ['ff_1'];
-  assert.equal(validatePreparationPlan(tooFew, MISSION_RESIDENCIA_ALMEIDA.config, camp).ok, false);
-
-  // Block KIA firefighter
-  const campWithKia = structuredClone(camp);
-  campWithKia.roster[0].kia = true;
-  assert.equal(validatePreparationPlan(plan, MISSION_RESIDENCIA_ALMEIDA.config, campWithKia).ok, false);
-
-  // Block over-allocating ABT locker stock (thermal_camera qty = 1)
-  const overStock = structuredClone(plan);
-  overStock.extraEquipmentByFf = {
-    ff_1: 'thermal_camera',
-    ff_3: 'thermal_camera',
-  };
-  const overStockVal = validatePreparationPlan(overStock, MISSION_RESIDENCIA_ALMEIDA.config, camp);
-  assert.equal(overStockVal.ok, false);
-  assert.ok(overStockVal.errors.some((e) => e.includes('Estoque') || e.includes('insuficiente')));
-
-  // Block duplicate unique tool (Helena ff_2 already carries thermal_camera by class!)
-  const dupTool = structuredClone(plan);
-  dupTool.extraEquipmentByFf = { ff_2: 'thermal_camera' };
-  const dupVal = validatePreparationPlan(dupTool, MISSION_RESIDENCIA_ALMEIDA.config, camp);
-  assert.equal(dupVal.ok, false);
-
-  // Block scenario-incompatible support ('energia' is not available on rural Sitio Boa Vista OC-06)
-  const ruralPlan = createDefaultPreparationPlan(MISSION_SITIO_BOA_VISTA.config, camp);
-  ruralPlan.preRequestedSupports = ['energia'];
-  const ruralVal = validatePreparationPlan(ruralPlan, MISSION_SITIO_BOA_VISTA.config, camp);
-  assert.equal(ruralVal.ok, false);
-
-  // Valid custom plan: equip Marcos (ff_1) with thermal_camera and Rafael (ff_3) with gas_detector
-  const customPlan = structuredClone(plan);
-  customPlan.extraEquipmentByFf = {
-    ff_1: 'thermal_camera',
-    ff_3: 'gas_detector',
-  };
-  customPlan.preRequestedSupports = ['policia'];
-  assert.equal(validatePreparationPlan(customPlan, MISSION_RESIDENCIA_ALMEIDA.config, camp).ok, true);
-
-  const remaining = getRemainingAbtLocker(customPlan);
-  const thermalSpec = ABT_LOCKER_INVENTORY.find((i) => i.kind === 'thermal_camera')!;
-  assert.equal(remaining.thermal_camera, thermalSpec.quantity - 1);
-  assert.equal(remaining.gas_detector, 0);
-
-  // Apply to mission state: Marcos really gets a working thermal camera with charges, and Police is already en route!
-  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, customPlan);
-  const marcos = state.firefighters.find((f) => f.id === 'ff_1')!;
-  const rafael = state.firefighters.find((f) => f.id === 'ff_3')!;
-  assert.ok(marcos.equipment.some((e) => e.kind === 'thermal_camera' && (e.charges ?? 0) > 0));
-  assert.ok(rafael.equipment.some((e) => e.kind === 'gas_detector'));
-  assert.equal(state.operations?.supports.policia.status, 'en_route');
-});
-
-test('ops 3: progressive reconnaissance strictly obeys perception and automatically contradicts false dispatch beliefs', () => {
-  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
-  assert.ok(state.operations);
-
-  // At Turn 1 outside on the Safe Zone, hidden interior victims and gas hazard must NOT be discovered yet!
-  const initialDiscoveries = state.operations!.recon.discoveries;
-  assert.equal(
-    initialDiscoveries.some((d) => d.category === 'victim'),
-    false,
-    'Interior victims must not be prematurely discovered from outside safe zone',
-  );
-  assert.equal(
-    initialDiscoveries.some((d) => d.category === 'gas_hazard'),
-    false,
-    'Service-area hazard must not be discovered before perception reaches it',
-  );
-  // Belief 'res_all_out' starts unconfirmed
-  assert.equal(
-    state.operations!.recon.beliefs.find((b) => b.id === 'res_all_out')?.status,
-    'unconfirmed',
-  );
-
-  // Move Helena near the child's room and scan thermally toward poi_victim_1
-  const victim = state.pois.find((p) => p.id === 'poi_victim_1')!;
-  state.firefighters[1].pos = { x: Math.max(0, victim.pos.x - 1), y: victim.pos.y };
-  state.firefighters[1].ap = 4;
-  const scan = performThermalScan(state, 'ff_2', victim.pos);
-  assert.equal(scan.ok, true);
-  state = scan.state;
-
-  // Now victim discovery must be recorded AND the neighbor's false claim ('res_all_out') must be marked contradicted!
+  assert.equal(unventedAfterA.tiles[1][3].smoke, 2, 'Unvented fire-free room retains trapped smoke');
   assert.ok(
-    state.operations!.recon.discoveries.some((d) => d.category === 'victim'),
-    'Thermal perception of interior victim should register a recon discovery',
-  );
-  const beliefAfter = state.operations!.recon.beliefs.find((b) => b.id === 'res_all_out')!;
-  assert.equal(beliefAfter.status, 'contradicted');
-  assert.ok(beliefAfter.fieldNote && beliefAfter.fieldNote.length > 10);
-});
-
-test('ops 4: timed external supports never arrive instantly and apply concrete operational effects on arrival', () => {
-  // 4A. Reforço de Bombeiros (ETA 2) + Concessionária de Energia (ETA 3) + Polícia (ETA 2) on OC-01
-  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
-
-  // Make a victim panicked so Police calming effect is verifiable
-  const victim = state.pois.find((p) => p.kind === 'victim')!;
-  victim.behaviorState = 'panicked';
-  // Energize a tile so Power Company de-energizing effect is verifiable
-  state.tiles[2][6].electrified = true;
-
-  const reqB = performRequestSupport(state, 'bombeiros');
-  assert.equal(reqB.ok, true);
-  state = reqB.state;
-  assert.equal(state.operations!.supports.bombeiros.status, 'en_route');
-  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 2);
-  assert.equal(state.firefighters.length, 4, 'Reinforcement must NOT arrive instantaneously');
-
-  const reqE = performRequestSupport(state, 'energia');
-  assert.equal(reqE.ok, true);
-  state = reqE.state;
-  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 3);
-
-  const reqP = performRequestSupport(state, 'policia');
-  assert.equal(reqP.ok, true);
-  state = reqP.state;
-  assert.equal(state.operations!.supports.policia.etaTurnsRemaining, 2);
-
-  // Duplicate request while en_route must be rejected
-  assert.equal(performRequestSupport(state, 'bombeiros').ok, false);
-
-  // Turn 1 -> Turn 2: ETA decrements, none arrived yet
-  state = endPlayerTurn(state);
-  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 1);
-  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 2);
-  assert.equal(state.firefighters.length, 4);
-
-  // Turn 2 -> Turn 3: Bombeiros & Polícia arrive!
-  state = endPlayerTurn(state);
-  assert.equal(state.operations!.supports.bombeiros.status, 'on_scene');
-  assert.equal(state.firefighters.length, 5, '5th firefighter must spawn on Bombeiros arrival');
-  assert.equal(state.operations!.supports.policia.status, 'on_scene');
-  assert.equal(state.operations!.policePerimeterActive, true);
-  assert.notEqual(
-    state.pois.find((p) => p.id === victim.id)!.behaviorState,
-    'panicked',
-    'Police arrival should calm panicked victims',
+    ventedAfterA.tiles[1][3].smoke < unventedAfterA.tiles[1][3].smoke,
+    'Opening exterior ventilation in a fire-free room must actively dissipate smoke',
   );
 
-  // Turn 3 -> Turn 4: Concessionária de Energia arrives and de-energizes electrical panels & floors!
-  state = endPlayerTurn(state);
-  assert.equal(state.operations!.supports.energia.status, 'on_scene');
-  assert.equal(state.operations!.utilityPowerCutActive, true);
-  assert.equal(state.tiles[2][6].electrified, false);
-  for (let y = 0; y < state.height; y++) {
-    for (let x = 0; x < state.width; x++) {
-      if (state.tiles[y][x].electricalPanel) {
-        assert.equal(state.tiles[y][x].electricalShutoff, true);
+  // Part B: Venting an enclosed smoke-logged room WITH active Nv.2 fire feeds oxygen and intensifies flames!
+  let intensifiedCountVented = 0;
+  let intensifiedCountClosed = 0;
+  let surgeObserved = false;
+
+  for (let seedOffset = 0; seedOffset < 12; seedOffset++) {
+    const closedB = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+    closedB.rngState = 1000 + seedOffset * 97;
+    for (let y = 0; y < closedB.height; y++) {
+      for (let x = 0; x < closedB.width; x++) {
+        closedB.tiles[y][x].fire = 0;
+        closedB.tiles[y][x].ember = false;
+        closedB.tiles[y][x].smoke = 0;
       }
     }
-  }
+    for (const edge of Object.values(closedB.edges)) {
+      if (edge.isExterior) {
+        if (edge.kind === 'door') edge.doorState = 'closed';
+        if (edge.kind === 'window') edge.windowState = 'closed';
+      }
+    }
+    closedB.tiles[1][3].fire = 2;
+    closedB.tiles[1][3].smoke = 3;
+    closedB.tiles[1][3].combustible = 'high';
 
-  // 4B. Caminhão-Pipa (ETA 3) refills ABT water & Ambulância (ETA 2) auto-stabilizes evacuated victims
-  let state2 = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
-  state2.waterSystem.truckWaterLiters = 200;
-  state2 = performRequestSupport(state2, 'caminhao_pipa').state;
-  state2 = performRequestSupport(state2, 'ambulancia').state;
+    const ventedB = structuredClone(closedB);
+    const vEdge = ventedB.edges[extWindow.key];
+    if (vEdge.kind === 'window') vEdge.windowState = 'open';
+    if (vEdge.kind === 'door') vEdge.doorState = 'open';
 
-  // Advance 2 turns -> Ambulance arrives
-  state2 = endPlayerTurn(state2);
-  state2 = endPlayerTurn(state2);
-  assert.equal(state2.operations!.supports.ambulancia.status, 'on_scene');
-  assert.equal(state2.operations!.ambulanceActive, true);
+    const closedRes = endPlayerTurn(closedB);
+    const ventedRes = endPlayerTurn(ventedB);
 
-  // Rescue an unstabilized victim to safe zone -> Ambulance immediately stabilizes them!
-  const v2 = state2.pois.find((p) => p.kind === 'victim')!;
-  v2.revealed = true;
-  v2.stabilized = false;
-  v2.bleeding = true;
-  v2.pos = { x: 2, y: 5 };
-  state2.firefighters[1].pos = { x: 2, y: 5 };
-  state2.firefighters[1].ap = 4;
-  state2 = performCarryOrDrop(state2, 'ff_2', { x: 2, y: 5 }).state;
-  state2.firefighters[1].ap = 4;
-  const rescueRes = performMove(state2, 'ff_2', { x: 1, y: 5 });
-  assert.equal(rescueRes.ok, true);
-  const rescuedV2 = rescueRes.state.pois.find((p) => p.id === v2.id)!;
-  assert.equal(rescuedV2.rescued, true);
-  assert.equal(rescuedV2.stabilized, true);
-  assert.equal(rescuedV2.bleeding, false);
-
-  // Advance 1 more turn -> Caminhão-Pipa arrives and refills ABT water (+1200L capped at max)
-  state2 = endPlayerTurn(state2);
-  assert.equal(state2.operations!.supports.caminhao_pipa.status, 'on_scene');
-  assert.ok(state2.waterSystem.truckWaterLiters >= 1400);
-});
-
-test('ops 5: scripted witness/caller radio updates fire across turns without duplication and unread counter clears on read', () => {
-  let state = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
-  const initialCount = state.operations!.radioMessages.length;
-  assert.ok(initialCount >= 2);
-  assert.ok(state.operations!.radioMessages.some((m) => m.unread));
-
-  // Reading radio marks all messages read
-  state = markAllRadioRead(state);
-  assert.equal(state.operations!.radioMessages.filter((m) => m.unread).length, 0);
-
-  // Advancing to Turn 2 triggers scripted witness radio update (unread!)
-  state = endPlayerTurn(state);
-  assert.ok(state.operations!.radioMessages.length > initialCount);
-  assert.ok(state.operations!.radioMessages.some((m) => m.unread));
-
-  // Verify no duplicate radio IDs after another turn
-  state = endPlayerTurn(state);
-  const ids = state.operations!.radioMessages.map((m) => m.id);
-  assert.equal(new Set(ids).size, ids.length);
-});
-
-test('ops 6: post-operation outcome includes complete traceability report of dispatch, preparation, recon, beliefs, supports, and decisions', () => {
-  const camp = createInitialCampaignState();
-  const plan = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
-  plan.extraEquipmentByFf = { ff_1: 'gas_detector' };
-  plan.preRequestedSupports = ['ambulancia'];
-
-  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, plan);
-
-  // Trigger a discovery + belief contradiction + support arrival
-  const victim = state.pois.find((p) => p.id === 'poi_victim_1')!;
-  state.firefighters[1].pos = { x: Math.max(0, victim.pos.x - 1), y: victim.pos.y };
-  state.firefighters[1].ap = 4;
-  state = performThermalScan(state, 'ff_2', victim.pos).state;
-  state = endPlayerTurn(state);
-  state = endPlayerTurn(state); // Ambulance arrives
-
-  // Clear fires & rescue all victims to trigger victory outcome
-  for (let y = 0; y < state.height; y++) {
-    for (let x = 0; x < state.width; x++) state.tiles[y][x].fire = 0;
-  }
-  for (const poi of state.pois) {
-    if (poi.kind === 'victim') {
-      poi.rescued = true;
-      poi.stabilized = true;
+    if (closedRes.tiles[1][3].fire >= 3) intensifiedCountClosed += 1;
+    if (ventedRes.tiles[1][3].fire >= 3) intensifiedCountVented += 1;
+    if (ventedRes.lastTurnEvents.some((e) => e.kind === 'ventilation_surge')) {
+      surgeObserved = true;
     }
   }
 
-  state = evaluateMissionOutcome(state);
-  assert.equal(state.phase, 'victory');
-  const report = state.outcome?.traceabilityReport;
-  assert.ok(report, 'Outcome must attach a traceabilityReport');
-  assert.ok(report!.dispatchSummary.occurrenceType.length > 5);
-  assert.equal(report!.preparation.crewSummary.length, 4);
-  assert.ok(report!.preparation.extraEquipmentAssigned.some((e) => e.includes('Multigás')));
-  assert.ok(report!.discoveries.length >= 1);
-  assert.ok(report!.beliefsOutcome.some((b) => b.status === 'contradicted'));
-  assert.ok(report!.supportsRequested.some((s) => s.name.includes('Ambulância') && s.status === 'on_scene'));
-  assert.ok(report!.decisionsLog.length >= 2);
+  assert.ok(
+    intensifiedCountVented > intensifiedCountClosed,
+    `Venting an active smoke-logged fire must intensify flames more often (${intensifiedCountVented} vs ${intensifiedCountClosed})`,
+  );
+  assert.equal(surgeObserved, true, 'Venting an active smoke-logged fire must be able to trigger ventilation_surge event');
+});
+
+test('sim2 3: hose attack consumes water, extinguishes & cools area, suppresses reignition, and wastes zero water on invalid target', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  state = performPositionTruck(state, { x: 0, y: 5 }).state;
+  state.firefighters[0].pos = { x: 3, y: 2 };
+  const conn = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID);
+  assert.equal(conn.ok, true);
+  state = conn.state;
+  state.firefighters[0].ap = 4;
+
+  // 1. Invalid target (no fire, no ember) must fail and consume ZERO water
+  state.tiles[2][4].fire = 0;
+  state.tiles[2][4].ember = false;
+  const waterBeforeFail = state.waterSystem.truckWaterLiters;
+  const failAttack = performFightFire(state, 'ff_1', { x: 4, y: 2 }, 'hose');
+  assert.equal(failAttack.ok, false);
+  assert.equal(failAttack.state.waterSystem.truckWaterLiters, waterBeforeFail);
+
+  // 2. Valid hose attack extinguishes fire, consumes exact configured liters, and cools/stabilizes the tile
+  state.tiles[1][3].fire = 2;
+  state.tiles[1][3].ember = false;
+  const hit = performFightFire(state, 'ff_1', { x: 3, y: 1 }, 'hose');
+  assert.equal(hit.ok, true);
+  state = hit.state;
+  assert.equal(
+    state.waterSystem.truckWaterLiters,
+    waterBeforeFail - WATER_CONFIG.hoseAttackWaterLiters,
+    'Successful hose attack must consume exact configured water volume',
+  );
+  assert.equal(state.tiles[1][3].fire, 0);
+  assert.equal(state.tiles[1][3].ember, false);
+  assert.equal(state.tiles[1][3].cooledTurns, 2, 'Hose extinguishment must cool & stabilize area for 2 turns');
+
+  // 3. Isolate tile (3,1) from adjacent roaring stove to test pure cooling suppression of residual ember reignition!
+  state.tiles[1][2].fire = 0;
+  state.tiles[2][2].fire = 0;
+  state.tiles[1][3].ember = true;
+  state = endPlayerTurn(state);
+  assert.equal(state.tiles[1][3].fire, 0, 'Cooled tile must suppress ember reignition');
+  assert.equal(state.tiles[1][3].ember, false, 'Cooled tile must neutralize residual ember');
+  assert.equal(state.tiles[1][3].cooledTurns, 1, 'Cooling duration must decrement by 1 per turn');
+});
+
+test('sim2 4: local collapse & wall failure block routes, sever crossing hose lines, trap victims, and recover after technical breach', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Connect Marcos's hose through (2,5) -> (3,5) -> (4,5) -> (5,5)
+  state.firefighters[0].pos = { x: 5, y: 5 };
+  state = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID).state;
+  const lineBefore = getFirefighterHoseLine(state, 'ff_1')!;
+  assert.equal(lineBefore.status, 'connected');
+  assert.ok(lineBefore.path.length >= 4);
+
+  // Pick an intermediate tile on the hose path where a collapse happens
+  const collapseTilePos = lineBefore.path[Math.floor(lineBefore.path.length / 2)];
+  const victim = state.pois.find((p) => p.kind === 'victim')!;
+  victim.pos = { ...collapseTilePos };
+  victim.revealed = true;
+  victim.trappedInRubble = false;
+  victim.behaviorState = 'cooperative';
+  victim.health = 85;
+
+  // Trigger a guaranteed local collapse via fireStep event into hazardStep + waterStep
+  state.tiles[collapseTilePos.y][collapseTilePos.x].rubble = true;
+  const collapseEvent = {
+    id: 'test_collapse_1',
+    kind: 'rubble_fall' as const,
+    pos: { ...collapseTilePos },
+    label: 'Desabamento local',
+    detail: 'Teto cedeu gerando escombros.',
+    severity: 'critical' as const,
+  };
+
+  // Hazard resolution on collapse traps and injures the victim directly on that tile
+  const hz = simulateHazardsTurn(state, [collapseEvent]);
+  const trappedVictim = hz.state.pois.find((p) => p.id === victim.id)!;
+  assert.equal(trappedVictim.trappedInRubble, true, 'Collapse on victim tile must trap victim in rubble');
+  assert.equal(trappedVictim.behaviorState, 'trapped');
+  assert.ok(trappedVictim.health < 85, 'Collapse must inflict immediate trauma on victim');
+
+  // Water resolution detects rubble along the hose path and damages the line!
+  const ws = simulateWaterSystemTurn(hz.state);
+  const lineAfter = getFirefighterHoseLine(ws.state, 'ff_1')!;
+  assert.equal(lineAfter.status, 'damaged', 'Rubble collapse along hose path must damage the hose line');
+  assert.ok(ws.events.some((e) => e.kind === 'hose_damaged'));
+
+  // Movement reachability cannot step onto the collapsed rubble tile
+  const reachFf = ws.state.firefighters[2];
+  reachFf.pos = { x: collapseTilePos.x - 1, y: collapseTilePos.y };
+  reachFf.ap = 4;
+  const reachable = computeReachableTiles(ws.state, reachFf);
+  assert.equal(
+    reachable.has(`${collapseTilePos.x},${collapseTilePos.y}`),
+    false,
+    'Collapsed rubble tile must block movement route until cleared',
+  );
+
+  // Technical extrication/breach frees victim & clears rubble, restoring the route!
+  const breachRes = performBreach(ws.state, reachFf.id, collapseTilePos);
+  assert.equal(breachRes.ok, true);
+  assert.equal(breachRes.state.tiles[collapseTilePos.y][collapseTilePos.x].rubble, false);
+  assert.equal(breachRes.state.pois.find((p) => p.id === victim.id)!.trappedInRubble, false);
+  const reachableAfterClear = computeReachableTiles(breachRes.state, {
+    ...reachFf,
+    ap: 4,
+  });
+  assert.equal(
+    reachableAfterClear.has(`${collapseTilePos.x},${collapseTilePos.y}`),
+    true,
+    'Clearing collapse rubble must restore route accessibility',
+  );
+});
+
+test('sim2 5: firefighter exposed to smoke with active EPR consumes air without lung injury vs unprotected firefighter takes damage', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Clear all fires/gas so we isolate pure dense smoke exposure
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+      state.tiles[y][x].gas = 0;
+      state.tiles[y][x].smoke = 0;
+    }
+  }
+
+  // Place ff_1 (active EPR) and ff_2 (EPR off) in identical smoke=2 tiles inside the hallway
+  state.tiles[5][4].smoke = 2;
+  state.tiles[5][5].smoke = 2;
+  state.firefighters[0].pos = { x: 4, y: 5 };
+  state.firefighters[0].health = 100;
+  state.firefighters[0].air = 100;
+  state.firefighters[0].exhaustion = 0;
+  state.firefighters[0].equipment.find((e) => e.kind === 'scba')!.active = true;
+
+  state.firefighters[1].pos = { x: 5, y: 5 };
+  state.firefighters[1].health = 100;
+  state.firefighters[1].air = 100;
+  state.firefighters[1].exhaustion = 0;
+  state.firefighters[1].equipment.find((e) => e.kind === 'scba')!.active = false;
+
+  const after = simulateHazardsTurn(state).state;
+  const protectedFf = after.firefighters[0];
+  const exposedFf = after.firefighters[1];
+
+  assert.equal(protectedFf.health, 100, 'Firefighter with active EPR must not lose health to smoke=2');
+  assert.ok(protectedFf.air < 100, 'Firefighter with active EPR must consume air reserve in smoke');
+  assert.ok(exposedFf.health < 100, 'Firefighter without EPR in smoke must take respiratory damage');
+  assert.ok(exposedFf.exhaustion > 0, 'Firefighter without EPR in smoke must gain exhaustion');
+  assert.ok((exposedFf.smokeExposure ?? 0) > (protectedFf.smokeExposure ?? 0));
+});
+
+test('sim2 6: external support ETA decrements strictly by 1 per turn and arrives on the exact expected turn (no double-tick)', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Energia has ETA = 3 turns; Bombeiros on Turn 1 has ETA = 2 turns
+  state = performRequestSupport(state, 'energia').state;
+  state = performRequestSupport(state, 'bombeiros').state;
+
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 3);
+  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 2);
+
+  // End Turn 1 -> Turn 2: ETA must drop by EXACTLY 1 (3->2, 2->1)
+  state = endPlayerTurn(state);
+  assert.equal(state.turn, 2);
+  assert.equal(state.operations!.supports.energia.status, 'en_route');
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 2);
+  assert.equal(state.operations!.supports.bombeiros.status, 'en_route');
+  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 1);
+  assert.equal(state.firefighters.length, 4);
+
+  // End Turn 2 -> Turn 3: Bombeiros arrives (1->0), Energia still en_route (2->1)
+  state = endPlayerTurn(state);
+  assert.equal(state.turn, 3);
+  assert.equal(state.operations!.supports.bombeiros.status, 'on_scene');
+  assert.equal(state.operations!.supports.bombeiros.arrivedTurn, 3);
+  assert.equal(state.firefighters.length, 5);
+  assert.equal(state.operations!.supports.energia.status, 'en_route');
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 1);
+
+  // End Turn 3 -> Turn 4: Energia arrives on exact expected turn (1->0)
+  state = endPlayerTurn(state);
+  assert.equal(state.turn, 4);
+  assert.equal(state.operations!.supports.energia.status, 'on_scene');
+  assert.equal(state.operations!.supports.energia.arrivedTurn, 4);
+  assert.equal(state.operations!.utilityPowerCutActive, true);
+});
+
+test('sim2 7: regression for duplicate advanceOperationsTurn — ambulance recovery and water tanker refill apply strictly ONCE per turn', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Clear all fires/smoke so firefighter stays cleanly in Safe Zone with no environmental interference
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      state.tiles[y][x].fire = 0;
+      state.tiles[y][x].ember = false;
+      state.tiles[y][x].smoke = 0;
+    }
+  }
+
+  // Request Ambulance (ETA 2) and Water Tanker (ETA 3)
+  state = performRequestSupport(state, 'ambulancia').state;
+  state = performRequestSupport(state, 'caminhao_pipa').state;
+
+  // Empty ABT truck & mark Marcos's truck hose line as 'no_water' to verify tanker restores it
+  state = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID).state;
+  state.waterSystem.truckWaterLiters = 0;
+  getFirefighterHoseLine(state, 'ff_1')!.status = 'no_water';
+
+  // Turn 1 -> 2 (both en_route)
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.ambulancia.etaTurnsRemaining, 1);
+  assert.equal(state.operations!.supports.caminhao_pipa.etaTurnsRemaining, 2);
+
+  // Set Marcos's health & exhaustion right before Ambulance arrives on Turn 3
+  state.firefighters[0].pos = { x: 1, y: 4 }; // Safe Zone
+  state.firefighters[0].health = 60;
+  state.firefighters[0].exhaustion = 50;
+  state.firefighters[0].heat = 0;
+
+  // Turn 2 -> 3: Ambulance arrives and applies ongoing safe-zone recovery ONCE (+10 HP, -15 exhaustion on top of safe-zone -20 exhaustion)
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.ambulancia.status, 'on_scene');
+  assert.equal(
+    state.firefighters[0].health,
+    70,
+    'Ambulance must heal strictly +10 HP per turn (not +20 from double-advance)',
+  );
+  assert.equal(
+    state.firefighters[0].exhaustion,
+    15,
+    'Safe zone (-20) + Ambulance (-15) must reduce exhaustion from 50 to exactly 15 (not 0)',
+  );
+
+  // Turn 3 -> 4: Caminhão-Pipa arrives! Transfers +1200 L once + 1st reserve tick (+300 L -> capped at 1500 L) and decrements reserve from 2 -> 1!
+  state.waterSystem.truckWaterLiters = 0;
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.caminhao_pipa.status, 'on_scene');
+  assert.equal(state.waterSystem.truckWaterLiters, 1500);
+  assert.equal(
+    state.operations!.tankerReserveTurns,
+    1,
+    'Tanker reserve must tick down strictly once on arrival turn (2 -> 1, not 2 -> 0)',
+  );
+  assert.equal(
+    getFirefighterHoseLine(state, 'ff_1')!.status,
+    'connected',
+    'Tanker refill must restore no_water ABT hose lines back to connected',
+  );
+
+  // Drain ABT to 500 L and advance 1 more turn -> remaining 1 reserve turn adds strictly +300 L (500 -> 800, NOT 1100!)
+  state.waterSystem.truckWaterLiters = 500;
+  state = endPlayerTurn(state);
+  assert.equal(
+    state.waterSystem.truckWaterLiters,
+    800,
+    'Tanker auxiliary reserve must refill strictly +300 L once per turn (500 -> 800)',
+  );
+  assert.equal(state.operations!.tankerReserveTurns, 0);
+});
+
+test('sim2 8: emergent environmental & operational events record in scenario history and radio without duplication', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Set up deterministic gas explosion in utility room (gas + active fire on same tile!)
+  state.tiles[6][7].gas = 2;
+  state.tiles[6][7].fire = 1;
+
+  state = endPlayerTurn(state);
+
+  assert.ok(
+    state.lastTurnEvents.some((e) => e.kind === 'gas_explosion'),
+    'Gas + fire on same tile must deterministically produce gas_explosion event',
+  );
+  const scenarioLogs = state.operations!.scenarioChanges;
+  assert.ok(
+    scenarioLogs.some((line) => line.includes('EXPLOSÃO DE GÁS')),
+    'Critical environmental change must be recorded in scenarioChanges',
+  );
+  // Scenario changes must have zero duplicate strings
+  assert.equal(new Set(scenarioLogs).size, scenarioLogs.length, 'scenarioChanges must contain no duplicates');
+
+  // Radio messages must have unique IDs and zero duplicate (turn, sender, text) entries
+  const radio = state.operations!.radioMessages;
+  const radioIds = radio.map((m) => m.id);
+  assert.equal(new Set(radioIds).size, radioIds.length, 'Radio message IDs must be strictly unique');
+  const radioSignatures = radio.map((m) => `${m.turn}|${m.sender}|${m.text}`);
+  assert.equal(
+    new Set(radioSignatures).size,
+    radioSignatures.length,
+    'Radio must never contain duplicate messages for the same turn/channel/text',
+  );
+  assert.ok(
+    radio.some((m) => m.sender === 'cenario' && m.text.includes('gás')),
+    'Gas explosion must be relayed cleanly via radio channel cenario',
+  );
+});
+
+test('sim2 9: integrated simulation is strictly deterministic for identical initial state and actions', () => {
+  const runScenario = () => {
+    let s = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
+    s = performRequestSupport(s, 'ambulancia').state;
+    s = performRequestSupport(s, 'caminhao_pipa').state;
+    s = performEstablishHoseLine(s, 'ff_1', 'truck', TRUCK_SOURCE_ID).state;
+    s = endPlayerTurn(s);
+    s = endPlayerTurn(s);
+    s = endPlayerTurn(s);
+    return s;
+  };
+
+  const runA = runScenario();
+  const runB = runScenario();
+
+  assert.equal(JSON.stringify(runA), JSON.stringify(runB), 'Identical inputs must produce byte-identical simulation state');
 });
 
 

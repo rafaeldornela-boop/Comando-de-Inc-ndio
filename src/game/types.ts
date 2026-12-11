@@ -167,6 +167,8 @@ export interface Tile {
   electrified?: boolean;
   /** Linha de contenção / proteção de passagem ativa (bloqueia avanço do fogo por N turnos) */
   protectedTurns?: number;
+  /** Área resfriada e estabilizada por água/rescaldo (inibe reignição e retarda reavanço do fogo por N turnos) */
+  cooledTurns?: number;
   /** Célula encostada em imóvel vizinho sob risco de propagação */
   neighborRisk?: boolean;
   /** Descoberta de campo (informação incompleta) revelada ao explorar pela 1ª vez */
@@ -516,11 +518,13 @@ export type TurnEventKind =
   | 'victim_triage'
   | 'victim_freed'
   | 'victim_self_rescued'
+  | 'victim_worsened'
   | 'victim_lost'
   | 'hose_damaged'
   | 'hose_disconnected'
   | 'water_refill'
   | 'water_empty'
+  | 'ventilation_surge'
   | 'action_feedback';
 
 export interface TurnEvent {
@@ -625,8 +629,6 @@ export interface AbtLockerItemSpec {
   charges?: number;
   description: string;
 }
-
-export type SquadGroup = 'alfa' | 'bravo';
 
 export type SquadGroup = 'alfa' | 'bravo';
 

@@ -1288,8 +1288,14 @@ export class TacticalScene3D {
           }
         });
 
-        // Wet Containment Shield, Electrified Floor & Gas Cloud visuals
-        tv.protectMesh.visible = (tile.protectedTurns ?? 0) > 0;
+        // Wet Containment Shield, Cooled/Stabilized Area, Electrified Floor & Gas Cloud visuals
+        const isProtected = (tile.protectedTurns ?? 0) > 0;
+        const isCooled = (tile.cooledTurns ?? 0) > 0 && tile.fire === 0;
+        tv.protectMesh.visible = canSeeHazard && (isProtected || isCooled);
+        if (tv.protectMesh.visible) {
+          const pm = tv.protectMesh.material as THREE.MeshBasicMaterial;
+          pm.opacity = isProtected ? 0.45 : 0.22;
+        }
         tv.electricMesh.visible = canSeeHazard && Boolean(tile.electrified);
         const gasLevel = tile.gas ?? 0;
         tv.gasSprite.visible = canSeeHazard && gasLevel > 0;

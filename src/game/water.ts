@@ -454,33 +454,71 @@ export function simulateWaterSystemTurn(
     }
   }
 
-  // Check active hose lines for fire Nv.3 / rubble damage along their intermediate path
+  // Check active hose lines for fire Nv.3 / rubble damage or severed passages along their path
   for (const line of ws.hoseLines) {
     if (line.status !== 'connected') continue;
     const ff = state.firefighters.find((f) => f.id === line.firefighterId);
 
     let damagedAt: GridPos | null = null;
-    for (let i = 1; i < line.path.length - 1; i++) {
+    let damageCause: 'rubble' | 'fire' | null = null;
+    let edgeBlocked = false;
+
+    for (let i = 1; i < line.path.length; i++) {
+      const prevP = line.path[i - 1];
       const p = line.path[i];
+      const edge = getEdge(state.edges, prevP, p);
+      if (!isEdgePassableForMovement(edge)) {
+        edgeBlocked = true;
+      }
       const tile = state.tiles[p.y][p.x];
-      if (tile.rubble || tile.fire >= 3) {
+      // Intermediate tiles (and firefighter endpoint if collapse hits directly) sever the line
+      if (tile.rubble) {
         damagedAt = p;
+        damageCause = 'rubble';
+        break;
+      }
+      if (i < line.path.length - 1 && tile.fire >= 3) {
+        damagedAt = p;
+        damageCause = 'fire';
         break;
       }
     }
 
     if (damagedAt) {
       line.status = 'damaged';
-      line.statusReason = 'Mangueira danificada por escombros ou calor intenso (Nv.3) no trajeto.';
+      line.statusReason =
+        damageCause === 'rubble'
+          ? 'Mangueira rompida por escombros de desabamento no trajeto.'
+          : 'Mangueira danificada por calor intenso (Nv.3) no trajeto.';
       ws.telemetry.supplyInterruptions += 1;
       events.push({
         id: `hose_dmg_${state.turn}_${++evCounter}`,
         kind: 'hose_damaged',
         pos: { ...damagedAt },
         label: 'Linha danificada!',
-        detail: `Mangueira de ${ff?.callsign ?? 'bombeiro'} rompeu por calor/escombros — restabeleça com "Linha [H]".`,
+        detail:
+          damageCause === 'rubble'
+            ? `Mangueira de ${ff?.callsign ?? 'bombeiro'} foi rompida por escombros — reconecte com "Linha [H]".`
+            : `Mangueira de ${ff?.callsign ?? 'bombeiro'} rompeu por calor intenso (Nv.3) — restabeleça com "Linha [H]".`,
         severity: 'critical',
       });
+    } else if (edgeBlocked && ff) {
+      const rerouted = computeHosePath(state, line.sourcePos, ff.pos, line.maxLength);
+      if (rerouted) {
+        line.path = rerouted;
+      } else {
+        line.status = 'disconnected';
+        line.statusReason = 'Passagem bloqueada interrompeu o traçado da linha de mangueira.';
+        ws.telemetry.supplyInterruptions += 1;
+        events.push({
+          id: `hose_disc_${state.turn}_${++evCounter}`,
+          kind: 'hose_disconnected',
+          pos: { ...ff.pos },
+          label: 'Linha interrompida!',
+          detail: `Mangueira de ${ff.callsign} perdeu passagem contínua — reconecte com "Linha [H]".`,
+          severity: 'warning',
+        });
+      }
     }
   }
 
