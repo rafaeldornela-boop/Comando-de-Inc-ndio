@@ -1,4 +1,11 @@
-export type GamePhase = 'title' | 'station' | 'playing' | 'paused' | 'victory' | 'defeat';
+export type GamePhase =
+  | 'title'
+  | 'station'
+  | 'dispatch'
+  | 'playing'
+  | 'paused'
+  | 'victory'
+  | 'defeat';
 
 export type RoomType =
   | 'exterior'
@@ -588,6 +595,187 @@ export interface HumanConsequencesReport {
   firefightersNeedTreatment: number;
 }
 
+export interface DispatchBelief {
+  id: string;
+  claim: string;
+  status: 'unconfirmed' | 'confirmed' | 'contradicted';
+  fieldNote?: string;
+}
+
+export interface DispatchReport {
+  missionId: string;
+  occurrenceCode: string;
+  occurrenceType: string;
+  address: string;
+  callTime: string;
+  callerOrigin: string;
+  callerStatement: string;
+  preliminaryVictims: string;
+  knownRisks: string[];
+  dispatchedResources: string[];
+  unconfirmedInfo: string[];
+  preliminaryBeliefs: DispatchBelief[];
+}
+
+export interface AbtLockerItemSpec {
+  kind: EquipmentKind;
+  name: string;
+  shortName: string;
+  quantity: number;
+  charges?: number;
+  description: string;
+}
+
+export type SquadGroup = 'alfa' | 'bravo';
+
+export type SquadGroup = 'alfa' | 'bravo';
+
+export interface MissionPreparationPlan {
+  missionId: string;
+  selectedRosterIds: string[];
+  classOverrides: Record<string, FirefighterClassId>;
+  squadOverrides: Record<string, SquadGroup>;
+  extraEquipmentByFf: Record<string, EquipmentKind | null>;
+  preRequestedSupports: SupportResourceKind[];
+}
+
+export type SupportResourceKind =
+  | 'bombeiros'
+  | 'ambulancia'
+  | 'caminhao_pipa'
+  | 'energia'
+  | 'policia';
+
+export type SupportRequestStatus = 'available' | 'en_route' | 'on_scene' | 'unavailable';
+
+export interface SupportResourceDefinition {
+  kind: SupportResourceKind;
+  name: string;
+  shortName: string;
+  etaTurns: number;
+  description: string;
+  operationalEffect: string;
+}
+
+export interface SupportRequestState {
+  kind: SupportResourceKind;
+  name: string;
+  shortName: string;
+  status: SupportRequestStatus;
+  etaTurnsRemaining: number;
+  requestedTurn: number | null;
+  arrivedTurn: number | null;
+  availableInScenario: boolean;
+  unavailableReason?: string;
+  effectSummary: string;
+  effectApplied?: boolean;
+}
+
+export type ReconDiscoveryCategory =
+  | 'victim'
+  | 'fire_spread'
+  | 'gas_hazard'
+  | 'electrical_hazard'
+  | 'structural_damage'
+  | 'blocked_route'
+  | 'neighbor_risk'
+  | 'water_source'
+  | 'contradiction';
+
+export interface ReconDiscovery {
+  id: string;
+  turn: number;
+  category: ReconDiscoveryCategory;
+  title: string;
+  detail: string;
+  pos?: GridPos;
+  discoveredBy?: string;
+  contradictsBeliefId?: string;
+}
+
+export interface ReconState {
+  discoveries: ReconDiscovery[];
+  beliefs: DispatchBelief[];
+  roomsReconnoitered: string[];
+  routesChecked: number;
+  initialReconDone: boolean;
+}
+
+export type RadioSender =
+  | 'co_193'
+  | 'solicitante'
+  | 'testemunha'
+  | 'guarnicao'
+  | 'alerta_risco'
+  | 'apoio'
+  | 'cenario';
+
+export interface RadioMessage {
+  id: string;
+  turn: number;
+  timestamp: string;
+  sender: RadioSender;
+  senderLabel: string;
+  text: string;
+  severity: 'info' | 'warning' | 'critical';
+  pos?: GridPos;
+  unread?: boolean;
+}
+
+export interface TraceabilityDecision {
+  id: string;
+  turn: number;
+  category: 'despacho' | 'preparo' | 'reconhecimento' | 'apoio' | 'tatica' | 'cenario';
+  summary: string;
+}
+
+export interface PreparationSummary {
+  crewSummary: string[];
+  extraEquipmentAssigned: string[];
+  abtWaterLiters: number;
+  abtFlowRateLpm: number;
+  preRequestedSupports: string[];
+}
+
+export interface OperationsState {
+  dispatch: DispatchReport;
+  preparation: PreparationSummary;
+  recon: ReconState;
+  radioMessages: RadioMessage[];
+  supports: Record<SupportResourceKind, SupportRequestState>;
+  triggeredScriptIds: string[];
+  decisionsLog: TraceabilityDecision[];
+  scenarioChanges: string[];
+  ambulanceActive?: boolean;
+  policePerimeterActive?: boolean;
+  utilityPowerCutActive?: boolean;
+  tankerReserveTurns?: number;
+}
+
+export interface OperationTraceabilityReport {
+  dispatchSummary: {
+    occurrenceType: string;
+    address: string;
+    callTime: string;
+    callerOrigin: string;
+    preliminaryVictims: string;
+  };
+  preparation: PreparationSummary;
+  discoveries: ReconDiscovery[];
+  beliefsOutcome: DispatchBelief[];
+  supportsRequested: Array<{
+    name: string;
+    requestedTurn: number | null;
+    arrivedTurn: number | null;
+    status: SupportRequestStatus;
+    effectSummary: string;
+  }>;
+  radioCount: number;
+  alertsReceived: string[];
+  decisionsLog: TraceabilityDecision[];
+  scenarioChanges: string[];
+}
+
 export interface MissionOutcome {
   result: 'victory' | 'defeat';
   reason: string;
@@ -610,6 +798,7 @@ export interface MissionOutcome {
   individualXp?: Record<string, IndividualXpEntry>;
   waterReport?: WaterSupplyTelemetry;
   humanReport?: HumanConsequencesReport;
+  traceabilityReport?: OperationTraceabilityReport;
   decisionsSummary: string[];
 }
 
@@ -637,6 +826,8 @@ export interface TacticalGameState {
   hardcoreMode?: boolean;
   /** Sistema de abastecimento de água, hidrantes e linhas de mangueira */
   waterSystem: WaterSystemState;
+  /** Sistema integrado de Despacho, Preparação, Reconhecimento, Rádio e Apoio Externo */
+  operations?: OperationsState;
   /** Eventos do último avanço de turno (para animação e relatório tático) */
   lastTurnEvents: TurnEvent[];
   /** Log resumido de acontecimentos recentes */

@@ -1,4 +1,5 @@
 import { hasClearLine, manhattan } from './map';
+import { evaluateReconnaissance } from './operations';
 import { TacticalGameState } from './types';
 
 /**
@@ -84,14 +85,14 @@ export function recomputeVisibility(state: TacticalGameState): TacticalGameState
   }
 
   if (newlyTriggeredSurprises.length === 0) {
-    return {
+    return evaluateReconnaissance({
       ...state,
       tiles,
-    };
+    });
   }
 
   const prevSurprises = state.surprisesDiscovered ?? [];
-  return {
+  return evaluateReconnaissance({
     ...state,
     tiles,
     surprisesDiscovered: [...prevSurprises, ...newlyTriggeredSurprises],
@@ -100,5 +101,5 @@ export function recomputeVisibility(state: TacticalGameState): TacticalGameState
       ...newlyTriggeredSurprises.map((s) => `[DESCOBERTA EM CAMPO] ${s}`),
       ...state.actionLog,
     ].slice(0, 18),
-  };
+  });
 }

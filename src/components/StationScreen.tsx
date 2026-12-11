@@ -10,6 +10,7 @@ import {
   HeartPulse,
   Lock,
   RadioTower,
+  RotateCcw,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -66,6 +67,7 @@ interface StationScreenProps {
   onUnlockPerk: (ffId: string, perkId: FirefighterPerkId) => void;
   onRecruitKia: (ffId: string) => void;
   onOpenTrainingCenter: () => void;
+  onResetCampaign: () => void;
   onReturnTitle: () => void;
 }
 
@@ -109,6 +111,7 @@ export const StationScreen: React.FC<StationScreenProps> = ({
   onUnlockPerk,
   onRecruitKia,
   onOpenTrainingCenter,
+  onResetCampaign,
   onReturnTitle,
 }) => {
   const [selectedMemberId, setSelectedMemberId] = useState<string>(
@@ -188,6 +191,17 @@ export const StationScreen: React.FC<StationScreenProps> = ({
           >
             <GraduationCap className="w-3.5 h-3.5" />
             <span>Central de Treinamento</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="station-reset-campaign-btn"
+            onClick={onResetCampaign}
+            title="Restaurar guarnição e classes iniciais padrão (Sgt. Marcos como Combatente)"
+            className="px-2.5 py-1.5 rounded bg-[#161F2B] hover:bg-[#1E2A3A] border border-slate-700 text-slate-300 hover:text-white font-medium transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Restaurar Padrão</span>
           </button>
 
           <button

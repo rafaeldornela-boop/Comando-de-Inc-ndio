@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from './audio/soundEngine';
 import { ConfirmActionDialog } from './components/ConfirmActionDialog';
+import { DispatchPrepScreen } from './components/DispatchPrepScreen';
 import { OutcomeModal, PauseModal } from './components/GameModals';
 import { StationScreen } from './components/StationScreen';
 import { TacticalBottomDock, TacticalOverlays, TacticalTopBar } from './components/TacticalHUD';
@@ -22,6 +23,7 @@ import {
   performMove,
   performPositionTruck,
   performProtect,
+  performReconnectBestHoseLine,
   performRefillTruckFromHydrant,
   performResupply,
   performSupport,
@@ -35,8 +37,10 @@ import {
   applyMissionOutcomeToCampaign,
   CampaignState,
   changeFirefighterClassAtStation,
+  createInitialCampaignState,
   loadCampaignState,
   recruitReplacementForKia,
+  resetCampaignState,
   toggleCampaignHardcore,
   trainFirefighterAtStation,
   treatFirefighterAtStation,
@@ -54,6 +58,7 @@ import {
 } from './game/engine';
 import { posEqual } from './game/map';
 import { getMissionById, MISSION_RESIDENCIA_ALMEIDA } from './game/missions';
+import { markAllRadioRead, performRequestSupport } from './game/operations';
 import { loadMissionRecord, saveMissionVictory, SavedRecord } from './game/storage';
 import {
   evaluateTutorialEvent,
@@ -73,6 +78,8 @@ import {
   FirefighterClassId,
   FirefighterPerkId,
   GridPos,
+  MissionPreparationPlan,
+  SupportResourceKind,
   TacticalGameState,
   TurnEvent,
 } from './game/types';
@@ -186,7 +193,11 @@ export function App() {
   );
 
   const executeStartMission = useCallback(
-    (missionIdOverride?: string) => {
+    (
+      missionIdOverride?: string,
+      campaignOverride?: CampaignState,
+      preparationPlan?: MissionPreparationPlan,
+    ) => {
       if (turnTimerRef.current !== null) {
         window.clearTimeout(turnTimerRef.current);
         turnTimerRef.current = null;
@@ -203,15 +214,39 @@ export function App() {
       setShowLogDrawer(false);
       setPendingConfirm(null);
       setSuppressEndTurnConfirm(false);
-      const fresh = createInitialMissionState(blueprint, 'playing', campaign);
+      const fresh = createInitialMissionState(
+        blueprint,
+        'playing',
+        campaignOverride ?? campaign,
+        preparationPlan,
+      );
       setGameState(fresh);
       setFeedbackText(
-        `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição pronta. Selecione um bombeiro e clique no mapa para agir.`,
+        `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: chegada ao local. Realize o reconhecimento inicial e coordene a guarnição.`,
       );
       soundEngine.play('select');
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
+    },
+    [activeMissionId, campaign],
+  );
+
+  const openDispatch = useCallback(
+    (missionIdOverride?: string) => {
+      if (turnTimerRef.current !== null) {
+        window.clearTimeout(turnTimerRef.current);
+        turnTimerRef.current = null;
+      }
+      const targetId = missionIdOverride ?? activeMissionId;
+      const blueprint = getMissionById(targetId);
+      setActiveMissionId(blueprint.config.id);
+      setRecord(loadMissionRecord(blueprint.config.id));
+      setIsTurnAnimating(false);
+      setShowLogDrawer(false);
+      setPendingConfirm(null);
+      soundEngine.play('select');
+      setGameState(createInitialMissionState(blueprint, 'dispatch', campaign));
     },
     [activeMissionId, campaign],
   );
@@ -246,14 +281,22 @@ export function App() {
   const handleStartGuidedMission = useCallback(() => {
     setTrainingModalOpen(false);
     setTutorialProgress((prev) => resumeTutorial(prev));
-    executeStartMission(MISSION_RESIDENCIA_ALMEIDA.config.id);
-  }, [executeStartMission]);
+    const hasCombatente = campaign.roster.some((r) => !r.kia && r.classId === 'combatente');
+    executeStartMission(
+      MISSION_RESIDENCIA_ALMEIDA.config.id,
+      hasCombatente ? undefined : createInitialCampaignState(),
+    );
+  }, [campaign.roster, executeStartMission]);
 
   const handleRestartTutorial = useCallback(() => {
     setTrainingModalOpen(false);
     setTutorialProgress(restartTutorial());
-    executeStartMission(MISSION_RESIDENCIA_ALMEIDA.config.id);
-  }, [executeStartMission]);
+    const hasCombatente = campaign.roster.some((r) => !r.kia && r.classId === 'combatente');
+    executeStartMission(
+      MISSION_RESIDENCIA_ALMEIDA.config.id,
+      hasCombatente ? undefined : createInitialCampaignState(),
+    );
+  }, [campaign.roster, executeStartMission]);
 
   const handleSkipTutorial = useCallback(() => {
     setTutorialProgress((prev) => skipTutorial(prev));
@@ -340,13 +383,29 @@ export function App() {
     [gameState.selectedFirefighterId, recordTutorialEvent],
   );
 
+  const handleQuickReconnectHose = useCallback(() => {
+    if (gameState.phase !== 'playing' || isTurnAnimating) return;
+    const ff = getSelectedFirefighter(gameState);
+    if (!ff) return;
+    const res = performReconnectBestHoseLine(gameState, ff.id);
+    applyActionResult(res, ff.pos, res.ok ? 'water' : undefined);
+    if (res.ok) {
+      recordTutorialEvent({ kind: 'hose_line', ok: true }, res.state);
+    }
+  }, [gameState, isTurnAnimating, applyActionResult, recordTutorialEvent]);
+
   const handleSelectMode = useCallback((mode: ActionMode) => {
+    // Clicking "Reconectar / Linha [H]" a second time while already in hose_line mode immediately reconnects to best reachable source!
+    if (mode === 'hose_line' && gameState.activeMode === 'hose_line') {
+      handleQuickReconnectHose();
+      return;
+    }
     soundEngine.play('select');
     setGameState((prev) => setActionMode(prev, mode));
     const hints: Record<ActionMode, string> = {
       move: 'Clique em uma célula destacada em azul para deslocar o bombeiro.',
       hose: 'Clique em um foco de incêndio ou brasa em linha reta (requer linha pressurizada).',
-      hose_line: 'Clique na Viatura ABT ou em um Hidrante destacado para conectar ou estender linha (máx. 8 células).',
+      hose_line: 'Clique na Viatura ABT, em um Hidrante ou no próprio bombeiro para conectar/reconectar a linha (máx. 8 células).',
       truck_pos: 'Clique na faixa viária destacada em âmbar (coluna esquerda) para reposicionar a Viatura ABT-04 (0 PA).',
       extinguisher: 'Clique em um foco adjacente ou na sua própria célula para usar o extintor (independente de água).',
       protect: 'Clique em uma célula ou passagem adjacente para criar linha de contenção úmida (bloqueia avanço do fogo).',
@@ -361,7 +420,7 @@ export function App() {
       support: 'Clique em um aliado até 3 células para conceder +1 PA neste turno.',
     };
     setFeedbackText(hints[mode]);
-  }, []);
+  }, [gameState.activeMode, handleQuickReconnectHose]);
 
   const executeTileAction = useCallback(
     (pos: GridPos, modeOverride?: ActionMode) => {
@@ -626,12 +685,33 @@ export function App() {
     applyActionResult(res, ff.pos);
   }, [gameState, isTurnAnimating, applyActionResult]);
 
+  const handleRequestSupport = useCallback(
+    (kind: SupportResourceKind) => {
+      if (gameState.phase !== 'playing' || isTurnAnimating) return;
+      const res = performRequestSupport(gameState, kind);
+      applyActionResult(res, { x: 0, y: 2 }, res.ok ? 'support' : undefined);
+    },
+    [gameState, isTurnAnimating, applyActionResult],
+  );
+
   const handleCallReinforcement = useCallback(() => {
     if (gameState.phase !== 'playing' || isTurnAnimating) return;
-    const res = performCallReinforcement(gameState);
-    const spawnPos = res.fxPos ?? { x: 0, y: 0 };
-    applyActionResult(res, spawnPos, 'support');
+    const res = gameState.operations
+      ? performRequestSupport(gameState, 'bombeiros')
+      : performCallReinforcement(gameState);
+    const spawnPos = res.fxPos ?? { x: 0, y: 2 };
+    applyActionResult(res, spawnPos, res.ok ? 'support' : undefined);
   }, [gameState, isTurnAnimating, applyActionResult]);
+
+  const handleToggleLogDrawer = useCallback(() => {
+    setShowLogDrawer((prev) => {
+      const nextOpen = !prev;
+      if (nextOpen) {
+        setGameState((gs) => markAllRadioRead(gs));
+      }
+      return nextOpen;
+    });
+  }, []);
 
   const handleDismissFieldAlert = useCallback(() => {
     setGameState((prev) => dismissFieldAlert(prev));
@@ -746,6 +826,25 @@ export function App() {
     setCampaign((prev) => recruitReplacementForKia(prev, ffId));
   }, []);
 
+  const handleResetCampaign = useCallback(() => {
+    setPendingConfirm({
+      dialog: {
+        id: 'reset_campaign',
+        title: 'Restaurar guarnição e campanha padrão?',
+        message:
+          'Os 4 bombeiros retornarão às classes originais: Sgt. Marcos (Combatente), Cb. Helena (Busca e Salvamento), Sd. Rafael (Salvamento Técnico) e Sd. Beatriz (APH).',
+        consequence:
+          'O histórico da campanha atual (dias, prestígio, XP e classes personalizadas) será restaurado para o Dia 01.',
+        confirmLabel: 'Restaurar Padrão',
+        severity: 'warning',
+      },
+      onConfirm: () => {
+        soundEngine.play('select');
+        setCampaign(resetCampaignState());
+      },
+    });
+  }, []);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -771,7 +870,15 @@ export function App() {
       if (gameState.phase === 'title') {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          startMission(undefined, true);
+          openDispatch(activeMissionId);
+        }
+        return;
+      }
+
+      if (gameState.phase === 'dispatch') {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          openStation();
         }
         return;
       }
@@ -807,7 +914,7 @@ export function App() {
       }
       if (key === 'l') {
         e.preventDefault();
-        setShowLogDrawer((v) => !v);
+        handleToggleLogDrawer();
         return;
       }
       if (e.key === ' ') {
@@ -857,10 +964,14 @@ export function App() {
     gameState.phase,
     gameState.firefighters,
     isTurnAnimating,
+    activeMissionId,
+    openDispatch,
+    openStation,
     startMission,
     returnToTitle,
     handleToggleMute,
     handleTogglePause,
+    handleToggleLogDrawer,
     handleEndTurn,
     handleSelectFirefighter,
     handleSelectMode,
@@ -877,7 +988,8 @@ export function App() {
 
   const isTitle = gameState.phase === 'title';
   const isStation = gameState.phase === 'station';
-  const showTacticalHud = !isTitle && !isStation;
+  const isDispatch = gameState.phase === 'dispatch';
+  const showTacticalHud = !isTitle && !isStation && !isDispatch;
   const victimCount = gameState.pois.filter((p) => p.kind === 'victim').length;
 
   const tutorialGuidance = useMemo(
@@ -900,7 +1012,7 @@ export function App() {
           onToggleMute={handleToggleMute}
           onTogglePause={handleTogglePause}
           onRestart={() => startMission()}
-          onToggleLogDrawer={() => setShowLogDrawer((v) => !v)}
+          onToggleLogDrawer={handleToggleLogDrawer}
           onInspectCurrentTile={handleInspectCurrentTile}
         />
       )}
@@ -913,7 +1025,7 @@ export function App() {
           turnAnimEvents={turnAnimEvents}
           turnAnimNonce={turnAnimNonce}
           turnAnimDurationMs={TURN_ANIMATION_MS}
-          isTitleShowcase={isTitle || isStation}
+          isTitleShowcase={isTitle || isStation || isDispatch}
           onTileClick={handleTileClick}
           onTileRightClick={handleTileRightClick}
         />
@@ -925,7 +1037,7 @@ export function App() {
             showLogDrawer={showLogDrawer}
             tutorialProgress={tutorialProgress}
             tutorialGuidance={tutorialGuidance}
-            onToggleLogDrawer={() => setShowLogDrawer((v) => !v)}
+            onToggleLogDrawer={handleToggleLogDrawer}
             onCloseInspector={() => setGameState((prev) => setInspectedTile(prev, null))}
             onDismissFieldAlert={handleDismissFieldAlert}
             onSelectMode={handleSelectMode}
@@ -936,6 +1048,7 @@ export function App() {
               setTutorialProgress((prev) => toggleTutorialMinimized(prev))
             }
             onOpenTrainingModule={(moduleId) => handleOpenTrainingCenter(moduleId)}
+            onRequestSupport={handleRequestSupport}
           />
         )}
       </div>
@@ -948,7 +1061,7 @@ export function App() {
           victimCount={victimCount}
           campaignDay={campaign.day}
           tutorialProgress={tutorialProgress}
-          onStart={() => startMission(undefined, true)}
+          onStart={() => openDispatch(activeMissionId)}
           onStartGuided={handleStartGuidedMission}
           onOpenStation={openStation}
           onOpenTrainingCenter={() => handleOpenTrainingCenter()}
@@ -960,7 +1073,7 @@ export function App() {
         <StationScreen
           campaign={campaign}
           activeMissionId={activeMissionId}
-          onDispatchMission={(id) => startMission(id, true)}
+          onDispatchMission={(id) => openDispatch(id)}
           onToggleHardcore={handleToggleHardcore}
           onTreat={handleTreat}
           onTrain={handleTrain}
@@ -968,7 +1081,18 @@ export function App() {
           onUnlockPerk={handleUnlockPerk}
           onRecruitKia={handleRecruitKia}
           onOpenTrainingCenter={() => handleOpenTrainingCenter()}
+          onResetCampaign={handleResetCampaign}
           onReturnTitle={returnToTitle}
+        />
+      )}
+
+      {/* Dispatch & Team Preparation Overlay */}
+      {isDispatch && (
+        <DispatchPrepScreen
+          mission={gameState.mission}
+          campaign={campaign}
+          onStartOperation={(plan) => executeStartMission(gameState.mission.id, undefined, plan)}
+          onBackToStation={openStation}
         />
       )}
 
@@ -984,6 +1108,7 @@ export function App() {
           onNotifyDisabledAction={handleNotifyDisabledAction}
           onResupply={handleResupply}
           onRefillTruck={handleRefillTruck}
+          onQuickReconnectHose={handleQuickReconnectHose}
           onDisconnectHose={handleDisconnectHose}
           onToggleScba={handleToggleScba}
           onToggleSquad={handleToggleSquad}

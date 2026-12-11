@@ -9,11 +9,13 @@ import {
   performEstablishHoseLine,
   performFightFire,
   performFirstAid,
+  performHoseLineAction,
   performInspect,
   performIsolate,
   performMove,
   performPositionTruck,
   performProtect,
+  performReconnectBestHoseLine,
   performRefillTruckFromHydrant,
   performResupply,
   performSupport,
@@ -58,6 +60,24 @@ import {
   isHazardousDropTile,
 } from './contextualAdvisor';
 import { TRAINING_MODULES } from './trainingModules';
+import {
+  ABT_LOCKER_INVENTORY,
+  createDefaultPreparationPlan,
+  getDispatchReportForMission,
+  getRemainingAbtLocker,
+  markAllRadioRead,
+  performRequestSupport,
+  validatePreparationPlan,
+} from './operations';
+import {
+  ABT_LOCKER_INVENTORY,
+  createDefaultPreparationPlan,
+  getDispatchReportForMission,
+  getRemainingAbtLocker,
+  markAllRadioRead,
+  performRequestSupport,
+  validatePreparationPlan,
+} from './operations';
 import {
   createInitialTutorialProgress,
   evaluateTutorialEvent,
@@ -1624,6 +1644,620 @@ test('ux 6: Central de Treinamento provides all 11 factual modules synced with g
   const waterMod = TRAINING_MODULES.find((m) => m.id === 'mangueiras_hidrantes')!;
   assert.ok(waterMod.visualLegend.some((v) => v.badge.includes(String(WATER_CONFIG.truckInitialWaterLiters))));
 });
+
+// --- DESPACHO, PREPARAÇÃO, RECONHECIMENTO, RÁDIO E APOIOS EXTERNOS ---
+
+test('ops 1: all 6 missions generate realistic CO-193 dispatch reports with unconfirmed details and preliminary beliefs', () => {
+  for (const mission of MISSIONS) {
+    const dispatch = getDispatchReportForMission(mission.config);
+    assert.equal(dispatch.missionId, mission.config.id);
+    assert.ok(dispatch.occurrenceType.length > 8);
+    assert.ok(dispatch.address.length > 8);
+    assert.ok(dispatch.callTime.includes(':'));
+    assert.ok(dispatch.callerOrigin.length > 5);
+    assert.ok(dispatch.callerStatement.length > 20);
+    assert.ok(dispatch.preliminaryVictims.length > 10);
+    assert.ok(dispatch.knownRisks.length >= 2);
+    assert.ok(dispatch.dispatchedResources.length >= 2);
+    assert.ok(dispatch.unconfirmedInfo.length >= 2);
+    assert.ok(dispatch.preliminaryBeliefs.length >= 2);
+    for (const belief of dispatch.preliminaryBeliefs) {
+      assert.equal(belief.status, 'unconfirmed');
+    }
+  }
+});
+
+test('ops 2: preparation plan validates ABT locker stock, prevents impossible configs, and equips real extra tools', () => {
+  const camp = createInitialCampaignState();
+  const plan = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
+
+  // Default plan is valid
+  const defaultVal = validatePreparationPlan(plan, MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  assert.equal(defaultVal.ok, true);
+  assert.equal(defaultVal.errors.length, 0);
+
+  // Block < 2 selected firefighters
+  const tooFew = structuredClone(plan);
+  tooFew.selectedRosterIds = ['ff_1'];
+  assert.equal(validatePreparationPlan(tooFew, MISSION_RESIDENCIA_ALMEIDA.config, camp).ok, false);
+
+  // Block KIA firefighter
+  const campWithKia = structuredClone(camp);
+  campWithKia.roster[0].kia = true;
+  assert.equal(validatePreparationPlan(plan, MISSION_RESIDENCIA_ALMEIDA.config, campWithKia).ok, false);
+
+  // Block over-allocating ABT locker stock (thermal_camera qty = 1)
+  const overStock = structuredClone(plan);
+  overStock.extraEquipmentByFf = {
+    ff_1: 'thermal_camera',
+    ff_3: 'thermal_camera',
+  };
+  const overStockVal = validatePreparationPlan(overStock, MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  assert.equal(overStockVal.ok, false);
+  assert.ok(overStockVal.errors.some((e) => e.includes('Estoque') || e.includes('insuficiente')));
+
+  // Block duplicate unique tool (Helena ff_2 already carries thermal_camera by class!)
+  const dupTool = structuredClone(plan);
+  dupTool.extraEquipmentByFf = { ff_2: 'thermal_camera' };
+  const dupVal = validatePreparationPlan(dupTool, MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  assert.equal(dupVal.ok, false);
+
+  // Block scenario-incompatible support ('energia' is not available on rural Sitio Boa Vista OC-06)
+  const ruralPlan = createDefaultPreparationPlan(MISSION_SITIO_BOA_VISTA.config, camp);
+  ruralPlan.preRequestedSupports = ['energia'];
+  const ruralVal = validatePreparationPlan(ruralPlan, MISSION_SITIO_BOA_VISTA.config, camp);
+  assert.equal(ruralVal.ok, false);
+
+  // Valid custom plan: equip Marcos (ff_1) with thermal_camera and Rafael (ff_3) with gas_detector
+  const customPlan = structuredClone(plan);
+  customPlan.extraEquipmentByFf = {
+    ff_1: 'thermal_camera',
+    ff_3: 'gas_detector',
+  };
+  customPlan.preRequestedSupports = ['policia'];
+  assert.equal(validatePreparationPlan(customPlan, MISSION_RESIDENCIA_ALMEIDA.config, camp).ok, true);
+
+  const remaining = getRemainingAbtLocker(customPlan);
+  const thermalSpec = ABT_LOCKER_INVENTORY.find((i) => i.kind === 'thermal_camera')!;
+  assert.equal(remaining.thermal_camera, thermalSpec.quantity - 1);
+  assert.equal(remaining.gas_detector, 0);
+
+  // Apply to mission state: Marcos really gets a working thermal camera with charges, and Police is already en route!
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, customPlan);
+  const marcos = state.firefighters.find((f) => f.id === 'ff_1')!;
+  const rafael = state.firefighters.find((f) => f.id === 'ff_3')!;
+  assert.ok(marcos.equipment.some((e) => e.kind === 'thermal_camera' && (e.charges ?? 0) > 0));
+  assert.ok(rafael.equipment.some((e) => e.kind === 'gas_detector'));
+  assert.equal(state.operations?.supports.policia.status, 'en_route');
+});
+
+test('ops 3: progressive reconnaissance strictly obeys perception and automatically contradicts false dispatch beliefs', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  assert.ok(state.operations);
+
+  // At Turn 1 outside on the Safe Zone, hidden interior victims and gas hazard must NOT be discovered yet!
+  const initialDiscoveries = state.operations!.recon.discoveries;
+  assert.equal(
+    initialDiscoveries.some((d) => d.category === 'victim'),
+    false,
+    'Interior victims must not be prematurely discovered from outside safe zone',
+  );
+  assert.equal(
+    initialDiscoveries.some((d) => d.category === 'gas_hazard'),
+    false,
+    'Service-area hazard must not be discovered before perception reaches it',
+  );
+  // Belief 'res_all_out' starts unconfirmed
+  assert.equal(
+    state.operations!.recon.beliefs.find((b) => b.id === 'res_all_out')?.status,
+    'unconfirmed',
+  );
+
+  // Move Helena near the child's room and scan thermally toward poi_victim_1
+  const victim = state.pois.find((p) => p.id === 'poi_victim_1')!;
+  state.firefighters[1].pos = { x: Math.max(0, victim.pos.x - 1), y: victim.pos.y };
+  state.firefighters[1].ap = 4;
+  const scan = performThermalScan(state, 'ff_2', victim.pos);
+  assert.equal(scan.ok, true);
+  state = scan.state;
+
+  // Now victim discovery must be recorded AND the neighbor's false claim ('res_all_out') must be marked contradicted!
+  assert.ok(
+    state.operations!.recon.discoveries.some((d) => d.category === 'victim'),
+    'Thermal perception of interior victim should register a recon discovery',
+  );
+  const beliefAfter = state.operations!.recon.beliefs.find((b) => b.id === 'res_all_out')!;
+  assert.equal(beliefAfter.status, 'contradicted');
+  assert.ok(beliefAfter.fieldNote && beliefAfter.fieldNote.length > 10);
+});
+
+test('ops 4: timed external supports never arrive instantly and apply concrete operational effects on arrival', () => {
+  // 4A. Reforço de Bombeiros (ETA 2) + Concessionária de Energia (ETA 3) + Polícia (ETA 2) on OC-01
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Make a victim panicked so Police calming effect is verifiable
+  const victim = state.pois.find((p) => p.kind === 'victim')!;
+  victim.behaviorState = 'panicked';
+  // Energize a tile so Power Company de-energizing effect is verifiable
+  state.tiles[2][6].electrified = true;
+
+  const reqB = performRequestSupport(state, 'bombeiros');
+  assert.equal(reqB.ok, true);
+  state = reqB.state;
+  assert.equal(state.operations!.supports.bombeiros.status, 'en_route');
+  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 2);
+  assert.equal(state.firefighters.length, 4, 'Reinforcement must NOT arrive instantaneously');
+
+  const reqE = performRequestSupport(state, 'energia');
+  assert.equal(reqE.ok, true);
+  state = reqE.state;
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 3);
+
+  const reqP = performRequestSupport(state, 'policia');
+  assert.equal(reqP.ok, true);
+  state = reqP.state;
+  assert.equal(state.operations!.supports.policia.etaTurnsRemaining, 2);
+
+  // Duplicate request while en_route must be rejected
+  assert.equal(performRequestSupport(state, 'bombeiros').ok, false);
+
+  // Turn 1 -> Turn 2: ETA decrements, none arrived yet
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 1);
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 2);
+  assert.equal(state.firefighters.length, 4);
+
+  // Turn 2 -> Turn 3: Bombeiros & Polícia arrive!
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.bombeiros.status, 'on_scene');
+  assert.equal(state.firefighters.length, 5, '5th firefighter must spawn on Bombeiros arrival');
+  assert.equal(state.operations!.supports.policia.status, 'on_scene');
+  assert.equal(state.operations!.policePerimeterActive, true);
+  assert.notEqual(
+    state.pois.find((p) => p.id === victim.id)!.behaviorState,
+    'panicked',
+    'Police arrival should calm panicked victims',
+  );
+
+  // Turn 3 -> Turn 4: Concessionária de Energia arrives and de-energizes electrical panels & floors!
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.energia.status, 'on_scene');
+  assert.equal(state.operations!.utilityPowerCutActive, true);
+  assert.equal(state.tiles[2][6].electrified, false);
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      if (state.tiles[y][x].electricalPanel) {
+        assert.equal(state.tiles[y][x].electricalShutoff, true);
+      }
+    }
+  }
+
+  // 4B. Caminhão-Pipa (ETA 3) refills ABT water & Ambulância (ETA 2) auto-stabilizes evacuated victims
+  let state2 = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  state2.waterSystem.truckWaterLiters = 200;
+  state2 = performRequestSupport(state2, 'caminhao_pipa').state;
+  state2 = performRequestSupport(state2, 'ambulancia').state;
+
+  // Advance 2 turns -> Ambulance arrives
+  state2 = endPlayerTurn(state2);
+  state2 = endPlayerTurn(state2);
+  assert.equal(state2.operations!.supports.ambulancia.status, 'on_scene');
+  assert.equal(state2.operations!.ambulanceActive, true);
+
+  // Rescue an unstabilized victim to safe zone -> Ambulance immediately stabilizes them!
+  const v2 = state2.pois.find((p) => p.kind === 'victim')!;
+  v2.revealed = true;
+  v2.stabilized = false;
+  v2.bleeding = true;
+  v2.pos = { x: 2, y: 5 };
+  state2.firefighters[1].pos = { x: 2, y: 5 };
+  state2.firefighters[1].ap = 4;
+  state2 = performCarryOrDrop(state2, 'ff_2', { x: 2, y: 5 }).state;
+  state2.firefighters[1].ap = 4;
+  const rescueRes = performMove(state2, 'ff_2', { x: 1, y: 5 });
+  assert.equal(rescueRes.ok, true);
+  const rescuedV2 = rescueRes.state.pois.find((p) => p.id === v2.id)!;
+  assert.equal(rescuedV2.rescued, true);
+  assert.equal(rescuedV2.stabilized, true);
+  assert.equal(rescuedV2.bleeding, false);
+
+  // Advance 1 more turn -> Caminhão-Pipa arrives and refills ABT water (+1200L capped at max)
+  state2 = endPlayerTurn(state2);
+  assert.equal(state2.operations!.supports.caminhao_pipa.status, 'on_scene');
+  assert.ok(state2.waterSystem.truckWaterLiters >= 1400);
+});
+
+test('ops 5: scripted witness/caller radio updates fire across turns without duplication and unread counter clears on read', () => {
+  let state = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
+  const initialCount = state.operations!.radioMessages.length;
+  assert.ok(initialCount >= 2);
+  assert.ok(state.operations!.radioMessages.some((m) => m.unread));
+
+  // Reading radio marks all messages read
+  state = markAllRadioRead(state);
+  assert.equal(state.operations!.radioMessages.filter((m) => m.unread).length, 0);
+
+  // Advancing to Turn 2 triggers scripted witness radio update (unread!)
+  state = endPlayerTurn(state);
+  assert.ok(state.operations!.radioMessages.length > initialCount);
+  assert.ok(state.operations!.radioMessages.some((m) => m.unread));
+
+  // Verify no duplicate radio IDs after another turn
+  state = endPlayerTurn(state);
+  const ids = state.operations!.radioMessages.map((m) => m.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test('ops 6: post-operation outcome includes complete traceability report of dispatch, preparation, recon, beliefs, supports, and decisions', () => {
+  const camp = createInitialCampaignState();
+  const plan = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  plan.extraEquipmentByFf = { ff_1: 'gas_detector' };
+  plan.preRequestedSupports = ['ambulancia'];
+
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, plan);
+
+  // Trigger a discovery + belief contradiction + support arrival
+  const victim = state.pois.find((p) => p.id === 'poi_victim_1')!;
+  state.firefighters[1].pos = { x: Math.max(0, victim.pos.x - 1), y: victim.pos.y };
+  state.firefighters[1].ap = 4;
+  state = performThermalScan(state, 'ff_2', victim.pos).state;
+  state = endPlayerTurn(state);
+  state = endPlayerTurn(state); // Ambulance arrives
+
+  // Clear fires & rescue all victims to trigger victory outcome
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) state.tiles[y][x].fire = 0;
+  }
+  for (const poi of state.pois) {
+    if (poi.kind === 'victim') {
+      poi.rescued = true;
+      poi.stabilized = true;
+    }
+  }
+
+  state = evaluateMissionOutcome(state);
+  assert.equal(state.phase, 'victory');
+  const report = state.outcome?.traceabilityReport;
+  assert.ok(report, 'Outcome must attach a traceabilityReport');
+  assert.ok(report!.dispatchSummary.occurrenceType.length > 5);
+  assert.equal(report!.preparation.crewSummary.length, 4);
+  assert.ok(report!.preparation.extraEquipmentAssigned.some((e) => e.includes('Multigás')));
+  assert.ok(report!.discoveries.length >= 1);
+  assert.ok(report!.beliefsOutcome.some((b) => b.status === 'contradicted'));
+  assert.ok(report!.supportsRequested.some((s) => s.name.includes('Ambulância') && s.status === 'on_scene'));
+  assert.ok(report!.decisionsLog.length >= 2);
+});
+
+test('water 11: hose line reconnects reliably via ABT, firefighter self-tile, broken line click, or 1-click quick reconnect', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Establish initial line from ABT truck
+  state = performEstablishHoseLine(state, 'ff_1', 'truck', TRUCK_SOURCE_ID).state;
+  const line = getFirefighterHoseLine(state, 'ff_1')!;
+  assert.equal(line.status, 'connected');
+
+  // Simulate disconnected line (e.g., closed door / overextended) while Marcos is back in range
+  line.status = 'disconnected';
+  line.statusReason = 'Passagem fechada interrompeu o traçado da linha de mangueira.';
+  state.firefighters[0].ap = 4;
+
+  // 1. Clicking firefighter's own cell in hose_line mode reconnects cleanly!
+  const selfClickRes = performHoseLineAction(state, 'ff_1', state.firefighters[0].pos);
+  assert.equal(selfClickRes.ok, true);
+  assert.equal(getFirefighterHoseLine(selfClickRes.state, 'ff_1')?.status, 'connected');
+
+  // 2. Damaged line reconnects via 1-click performReconnectBestHoseLine
+  const dmgState = structuredClone(selfClickRes.state);
+  getFirefighterHoseLine(dmgState, 'ff_1')!.status = 'damaged';
+  dmgState.firefighters[0].ap = 4;
+  const quickRes = performReconnectBestHoseLine(dmgState, 'ff_1');
+  assert.equal(quickRes.ok, true);
+  assert.equal(getFirefighterHoseLine(quickRes.state, 'ff_1')?.status, 'connected');
+
+  // 3. Clicking safe-zone cell immediately beside ABT truck reconnects cleanly!
+  const adjState = structuredClone(quickRes.state);
+  getFirefighterHoseLine(adjState, 'ff_1')!.status = 'disconnected';
+  adjState.firefighters[0].ap = 4;
+  const tp = adjState.waterSystem.truckPos;
+  const adjClickRes = performHoseLineAction(adjState, 'ff_1', { x: tp.x + 1, y: tp.y });
+  assert.equal(adjClickRes.ok, true);
+  assert.equal(getFirefighterHoseLine(adjClickRes.state, 'ff_1')?.status, 'connected');
+
+  // 4. Out-of-range (> 8 cells) gives explicit diagnostic with distance
+  const farState = structuredClone(adjClickRes.state);
+  getFirefighterHoseLine(farState, 'ff_1')!.status = 'disconnected';
+  farState.firefighters[0].pos = { x: 10, y: 7 };
+  farState.firefighters[0].ap = 4;
+  const farRes = performReconnectBestHoseLine(farState, 'ff_1');
+  assert.equal(farRes.ok, false);
+  assert.ok(farRes.message.includes('8') || farRes.message.includes('bloqueada'));
+});
+
+
+
+// --- DESPACHO, PREPARAÇÃO, RECONHECIMENTO, RÁDIO E APOIOS EXTERNOS ---
+
+test('ops 1: all 6 missions generate realistic CO-193 dispatch reports with unconfirmed details and preliminary beliefs', () => {
+  for (const mission of MISSIONS) {
+    const dispatch = getDispatchReportForMission(mission.config);
+    assert.equal(dispatch.missionId, mission.config.id);
+    assert.ok(dispatch.occurrenceType.length > 8);
+    assert.ok(dispatch.address.length > 8);
+    assert.ok(dispatch.callTime.includes(':'));
+    assert.ok(dispatch.callerOrigin.length > 5);
+    assert.ok(dispatch.callerStatement.length > 20);
+    assert.ok(dispatch.preliminaryVictims.length > 10);
+    assert.ok(dispatch.knownRisks.length >= 2);
+    assert.ok(dispatch.dispatchedResources.length >= 2);
+    assert.ok(dispatch.unconfirmedInfo.length >= 2);
+    assert.ok(dispatch.preliminaryBeliefs.length >= 2);
+    for (const belief of dispatch.preliminaryBeliefs) {
+      assert.equal(belief.status, 'unconfirmed');
+    }
+  }
+});
+
+test('ops 2: preparation plan validates ABT locker stock, prevents impossible configs, and equips real extra tools', () => {
+  const camp = createInitialCampaignState();
+  const plan = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
+
+  // Default plan is valid
+  const defaultVal = validatePreparationPlan(plan, MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  assert.equal(defaultVal.ok, true);
+  assert.equal(defaultVal.errors.length, 0);
+
+  // Block < 2 selected firefighters
+  const tooFew = structuredClone(plan);
+  tooFew.selectedRosterIds = ['ff_1'];
+  assert.equal(validatePreparationPlan(tooFew, MISSION_RESIDENCIA_ALMEIDA.config, camp).ok, false);
+
+  // Block KIA firefighter
+  const campWithKia = structuredClone(camp);
+  campWithKia.roster[0].kia = true;
+  assert.equal(validatePreparationPlan(plan, MISSION_RESIDENCIA_ALMEIDA.config, campWithKia).ok, false);
+
+  // Block over-allocating ABT locker stock (thermal_camera qty = 1)
+  const overStock = structuredClone(plan);
+  overStock.extraEquipmentByFf = {
+    ff_1: 'thermal_camera',
+    ff_3: 'thermal_camera',
+  };
+  const overStockVal = validatePreparationPlan(overStock, MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  assert.equal(overStockVal.ok, false);
+  assert.ok(overStockVal.errors.some((e) => e.includes('Estoque') || e.includes('insuficiente')));
+
+  // Block duplicate unique tool (Helena ff_2 already carries thermal_camera by class!)
+  const dupTool = structuredClone(plan);
+  dupTool.extraEquipmentByFf = { ff_2: 'thermal_camera' };
+  const dupVal = validatePreparationPlan(dupTool, MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  assert.equal(dupVal.ok, false);
+
+  // Block scenario-incompatible support ('energia' is not available on rural Sitio Boa Vista OC-06)
+  const ruralPlan = createDefaultPreparationPlan(MISSION_SITIO_BOA_VISTA.config, camp);
+  ruralPlan.preRequestedSupports = ['energia'];
+  const ruralVal = validatePreparationPlan(ruralPlan, MISSION_SITIO_BOA_VISTA.config, camp);
+  assert.equal(ruralVal.ok, false);
+
+  // Valid custom plan: equip Marcos (ff_1) with thermal_camera and Rafael (ff_3) with gas_detector
+  const customPlan = structuredClone(plan);
+  customPlan.extraEquipmentByFf = {
+    ff_1: 'thermal_camera',
+    ff_3: 'gas_detector',
+  };
+  customPlan.preRequestedSupports = ['policia'];
+  assert.equal(validatePreparationPlan(customPlan, MISSION_RESIDENCIA_ALMEIDA.config, camp).ok, true);
+
+  const remaining = getRemainingAbtLocker(customPlan);
+  const thermalSpec = ABT_LOCKER_INVENTORY.find((i) => i.kind === 'thermal_camera')!;
+  assert.equal(remaining.thermal_camera, thermalSpec.quantity - 1);
+  assert.equal(remaining.gas_detector, 0);
+
+  // Apply to mission state: Marcos really gets a working thermal camera with charges, and Police is already en route!
+  const state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, customPlan);
+  const marcos = state.firefighters.find((f) => f.id === 'ff_1')!;
+  const rafael = state.firefighters.find((f) => f.id === 'ff_3')!;
+  assert.ok(marcos.equipment.some((e) => e.kind === 'thermal_camera' && (e.charges ?? 0) > 0));
+  assert.ok(rafael.equipment.some((e) => e.kind === 'gas_detector'));
+  assert.equal(state.operations?.supports.policia.status, 'en_route');
+});
+
+test('ops 3: progressive reconnaissance strictly obeys perception and automatically contradicts false dispatch beliefs', () => {
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  assert.ok(state.operations);
+
+  // At Turn 1 outside on the Safe Zone, hidden interior victims and gas hazard must NOT be discovered yet!
+  const initialDiscoveries = state.operations!.recon.discoveries;
+  assert.equal(
+    initialDiscoveries.some((d) => d.category === 'victim'),
+    false,
+    'Interior victims must not be prematurely discovered from outside safe zone',
+  );
+  assert.equal(
+    initialDiscoveries.some((d) => d.category === 'gas_hazard'),
+    false,
+    'Service-area hazard must not be discovered before perception reaches it',
+  );
+  // Belief 'res_all_out' starts unconfirmed
+  assert.equal(
+    state.operations!.recon.beliefs.find((b) => b.id === 'res_all_out')?.status,
+    'unconfirmed',
+  );
+
+  // Move Helena near the child's room and scan thermally toward poi_victim_1
+  const victim = state.pois.find((p) => p.id === 'poi_victim_1')!;
+  state.firefighters[1].pos = { x: Math.max(0, victim.pos.x - 1), y: victim.pos.y };
+  state.firefighters[1].ap = 4;
+  const scan = performThermalScan(state, 'ff_2', victim.pos);
+  assert.equal(scan.ok, true);
+  state = scan.state;
+
+  // Now victim discovery must be recorded AND the neighbor's false claim ('res_all_out') must be marked contradicted!
+  assert.ok(
+    state.operations!.recon.discoveries.some((d) => d.category === 'victim'),
+    'Thermal perception of interior victim should register a recon discovery',
+  );
+  const beliefAfter = state.operations!.recon.beliefs.find((b) => b.id === 'res_all_out')!;
+  assert.equal(beliefAfter.status, 'contradicted');
+  assert.ok(beliefAfter.fieldNote && beliefAfter.fieldNote.length > 10);
+});
+
+test('ops 4: timed external supports never arrive instantly and apply concrete operational effects on arrival', () => {
+  // 4A. Reforço de Bombeiros (ETA 2) + Concessionária de Energia (ETA 3) + Polícia (ETA 2) on OC-01
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+
+  // Make a victim panicked so Police calming effect is verifiable
+  const victim = state.pois.find((p) => p.kind === 'victim')!;
+  victim.behaviorState = 'panicked';
+  // Energize a tile so Power Company de-energizing effect is verifiable
+  state.tiles[2][6].electrified = true;
+
+  const reqB = performRequestSupport(state, 'bombeiros');
+  assert.equal(reqB.ok, true);
+  state = reqB.state;
+  assert.equal(state.operations!.supports.bombeiros.status, 'en_route');
+  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 2);
+  assert.equal(state.firefighters.length, 4, 'Reinforcement must NOT arrive instantaneously');
+
+  const reqE = performRequestSupport(state, 'energia');
+  assert.equal(reqE.ok, true);
+  state = reqE.state;
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 3);
+
+  const reqP = performRequestSupport(state, 'policia');
+  assert.equal(reqP.ok, true);
+  state = reqP.state;
+  assert.equal(state.operations!.supports.policia.etaTurnsRemaining, 2);
+
+  // Duplicate request while en_route must be rejected
+  assert.equal(performRequestSupport(state, 'bombeiros').ok, false);
+
+  // Turn 1 -> Turn 2: ETA decrements, none arrived yet
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.bombeiros.etaTurnsRemaining, 1);
+  assert.equal(state.operations!.supports.energia.etaTurnsRemaining, 2);
+  assert.equal(state.firefighters.length, 4);
+
+  // Turn 2 -> Turn 3: Bombeiros & Polícia arrive!
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.bombeiros.status, 'on_scene');
+  assert.equal(state.firefighters.length, 5, '5th firefighter must spawn on Bombeiros arrival');
+  assert.equal(state.operations!.supports.policia.status, 'on_scene');
+  assert.equal(state.operations!.policePerimeterActive, true);
+  assert.notEqual(
+    state.pois.find((p) => p.id === victim.id)!.behaviorState,
+    'panicked',
+    'Police arrival should calm panicked victims',
+  );
+
+  // Turn 3 -> Turn 4: Concessionária de Energia arrives and de-energizes electrical panels & floors!
+  state = endPlayerTurn(state);
+  assert.equal(state.operations!.supports.energia.status, 'on_scene');
+  assert.equal(state.operations!.utilityPowerCutActive, true);
+  assert.equal(state.tiles[2][6].electrified, false);
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) {
+      if (state.tiles[y][x].electricalPanel) {
+        assert.equal(state.tiles[y][x].electricalShutoff, true);
+      }
+    }
+  }
+
+  // 4B. Caminhão-Pipa (ETA 3) refills ABT water & Ambulância (ETA 2) auto-stabilizes evacuated victims
+  let state2 = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing');
+  state2.waterSystem.truckWaterLiters = 200;
+  state2 = performRequestSupport(state2, 'caminhao_pipa').state;
+  state2 = performRequestSupport(state2, 'ambulancia').state;
+
+  // Advance 2 turns -> Ambulance arrives
+  state2 = endPlayerTurn(state2);
+  state2 = endPlayerTurn(state2);
+  assert.equal(state2.operations!.supports.ambulancia.status, 'on_scene');
+  assert.equal(state2.operations!.ambulanceActive, true);
+
+  // Rescue an unstabilized victim to safe zone -> Ambulance immediately stabilizes them!
+  const v2 = state2.pois.find((p) => p.kind === 'victim')!;
+  v2.revealed = true;
+  v2.stabilized = false;
+  v2.bleeding = true;
+  v2.pos = { x: 2, y: 5 };
+  state2.firefighters[1].pos = { x: 2, y: 5 };
+  state2.firefighters[1].ap = 4;
+  state2 = performCarryOrDrop(state2, 'ff_2', { x: 2, y: 5 }).state;
+  state2.firefighters[1].ap = 4;
+  const rescueRes = performMove(state2, 'ff_2', { x: 1, y: 5 });
+  assert.equal(rescueRes.ok, true);
+  const rescuedV2 = rescueRes.state.pois.find((p) => p.id === v2.id)!;
+  assert.equal(rescuedV2.rescued, true);
+  assert.equal(rescuedV2.stabilized, true);
+  assert.equal(rescuedV2.bleeding, false);
+
+  // Advance 1 more turn -> Caminhão-Pipa arrives and refills ABT water (+1200L capped at max)
+  state2 = endPlayerTurn(state2);
+  assert.equal(state2.operations!.supports.caminhao_pipa.status, 'on_scene');
+  assert.ok(state2.waterSystem.truckWaterLiters >= 1400);
+});
+
+test('ops 5: scripted witness/caller radio updates fire across turns without duplication and unread counter clears on read', () => {
+  let state = createInitialMissionState(MISSION_PADARIA_CENTRAL, 'playing');
+  const initialCount = state.operations!.radioMessages.length;
+  assert.ok(initialCount >= 2);
+  assert.ok(state.operations!.radioMessages.some((m) => m.unread));
+
+  // Reading radio marks all messages read
+  state = markAllRadioRead(state);
+  assert.equal(state.operations!.radioMessages.filter((m) => m.unread).length, 0);
+
+  // Advancing to Turn 2 triggers scripted witness radio update (unread!)
+  state = endPlayerTurn(state);
+  assert.ok(state.operations!.radioMessages.length > initialCount);
+  assert.ok(state.operations!.radioMessages.some((m) => m.unread));
+
+  // Verify no duplicate radio IDs after another turn
+  state = endPlayerTurn(state);
+  const ids = state.operations!.radioMessages.map((m) => m.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test('ops 6: post-operation outcome includes complete traceability report of dispatch, preparation, recon, beliefs, supports, and decisions', () => {
+  const camp = createInitialCampaignState();
+  const plan = createDefaultPreparationPlan(MISSION_RESIDENCIA_ALMEIDA.config, camp);
+  plan.extraEquipmentByFf = { ff_1: 'gas_detector' };
+  plan.preRequestedSupports = ['ambulancia'];
+
+  let state = createInitialMissionState(MISSION_RESIDENCIA_ALMEIDA, 'playing', camp, plan);
+
+  // Trigger a discovery + belief contradiction + support arrival
+  const victim = state.pois.find((p) => p.id === 'poi_victim_1')!;
+  state.firefighters[1].pos = { x: Math.max(0, victim.pos.x - 1), y: victim.pos.y };
+  state.firefighters[1].ap = 4;
+  state = performThermalScan(state, 'ff_2', victim.pos).state;
+  state = endPlayerTurn(state);
+  state = endPlayerTurn(state); // Ambulance arrives
+
+  // Clear fires & rescue all victims to trigger victory outcome
+  for (let y = 0; y < state.height; y++) {
+    for (let x = 0; x < state.width; x++) state.tiles[y][x].fire = 0;
+  }
+  for (const poi of state.pois) {
+    if (poi.kind === 'victim') {
+      poi.rescued = true;
+      poi.stabilized = true;
+    }
+  }
+
+  state = evaluateMissionOutcome(state);
+  assert.equal(state.phase, 'victory');
+  const report = state.outcome?.traceabilityReport;
+  assert.ok(report, 'Outcome must attach a traceabilityReport');
+  assert.ok(report!.dispatchSummary.occurrenceType.length > 5);
+  assert.equal(report!.preparation.crewSummary.length, 4);
+  assert.ok(report!.preparation.extraEquipmentAssigned.some((e) => e.includes('Multigás')));
+  assert.ok(report!.discoveries.length >= 1);
+  assert.ok(report!.beliefsOutcome.some((b) => b.status === 'contradicted'));
+  assert.ok(report!.supportsRequested.some((s) => s.name.includes('Ambulância') && s.status === 'on_scene'));
+  assert.ok(report!.decisionsLog.length >= 2);
+});
+
 
 
 

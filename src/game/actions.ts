@@ -25,6 +25,8 @@ import {
   VICTIM_CLINICAL_LABEL,
 } from './humanFactors';
 import { createReinforcementFirefighter } from './missions';
+import { pushRadioMessage, pushTraceDecision } from './operations';
+import { pushRadioMessage, pushTraceDecision } from './operations';
 import {
   ActionMode,
   ActionResult,
@@ -143,6 +145,8 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
   if (mode === 'hose_line') {
     if (ff.ap < 1) return [];
     const carriesHose = hasEquipment(ff, 'hose');
+    const activeLine = getFirefighterHoseLine(state, ff.id);
+    let anySourceReachable = false;
     if (carriesHose) {
       const pathFromTruck = computeHosePath(
         state,
@@ -151,6 +155,7 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
         WATER_CONFIG.hoseMaxLengthCells,
       );
       if (pathFromTruck) {
+        anySourceReachable = true;
         const tp = state.waterSystem.truckPos;
         for (let dy = -1; dy <= 1; dy++) {
           const ty = tp.y + dy;
@@ -168,6 +173,7 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
         h.connected &&
         carriesHose &&
         computeHosePath(state, h.pos, ff.pos, WATER_CONFIG.hoseMaxLengthCells) !== null;
+      if (canAttachHose) anySourceReachable = true;
       const canRefill =
         h.connected &&
         adjacent &&
@@ -175,6 +181,12 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
         (!h.supplyingTruck || state.waterSystem.truckWaterLiters < state.waterSystem.truckMaxWaterLiters);
       if (canConnect || canAttachHose || canRefill) {
         targets.push({ ...h.pos });
+      }
+    }
+    // Highlight the firefighter's own cell when a source is reachable and they need a connection/reconnection
+    if (carriesHose && anySourceReachable && (!activeLine || activeLine.status !== 'connected')) {
+      if (!targets.some((t) => posEqual(t, ff.pos))) {
+        targets.push({ ...ff.pos });
       }
     }
     return targets;
@@ -462,11 +474,23 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
         victim.rescued = true;
         victim.carriedBy = null;
         victim.referredForCare = true;
+        if (next.operations?.ambulanceActive) {
+          victim.stabilized = true;
+          victim.bleeding = false;
+          victim.hemorrhageControlled = true;
+        }
         nextFf.carryingId = null;
         nextFf.carryingKind = null;
         nextFf.carryTurns = 0;
         ensureMetrics(nextFf).victimsRescued += 1;
-        rescueMsg = ` ${victim.name} entregue no Ponto de Triagem (Zona Segura) e encaminhada para atendimento médico!`;
+        rescueMsg = next.operations?.ambulanceActive
+          ? ` ${victim.name} entregue diretamente à Ambulância USA/SAMU na Zona Segura e estabilizada!`
+          : ` ${victim.name} entregue no Ponto de Triagem (Zona Segura) e encaminhada para atendimento médico!`;
+        if (next.operations) {
+          const traceMsg = `${nextFf.callsign}: ${rescueMsg.trim()}`;
+          next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', traceMsg);
+          next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, traceMsg, 'info', dest);
+        }
       }
     }
   } else if (nextFf.carryingId && nextFf.carryingKind === 'firefighter') {
@@ -499,11 +523,24 @@ export function performMove(state: TacticalGameState, ffId: string, dest: GridPo
           Boolean(escorted.wounded) ||
           Boolean(escorted.bleeding) ||
           (escorted.smokeExposure ?? 0) >= 20;
+        if (next.operations?.ambulanceActive) {
+          escorted.stabilized = true;
+          escorted.bleeding = false;
+          escorted.hemorrhageControlled = true;
+          escorted.referredForCare = true;
+        }
         nextFf.escortingVictimId = null;
         ensureMetrics(nextFf).victimsRescued += 1;
-        rescueMsg = escorted.referredForCare
-          ? ` ${escorted.name} conduzida à Zona Segura e encaminhada para triagem médica!`
-          : ` ${escorted.name} conduzida em segurança ao Ponto de Encontro!`;
+        rescueMsg = next.operations?.ambulanceActive
+          ? ` ${escorted.name} conduzida à Ambulância USA/SAMU na Zona Segura e estabilizada!`
+          : escorted.referredForCare
+            ? ` ${escorted.name} conduzida à Zona Segura e encaminhada para triagem médica!`
+            : ` ${escorted.name} conduzida em segurança ao Ponto de Encontro!`;
+        if (next.operations) {
+          const traceMsg = `${nextFf.callsign}: ${rescueMsg.trim()}`;
+          next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', traceMsg);
+          next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, traceMsg, 'info', dest);
+        }
       } else {
         // Escorted civilian follows closely one step behind (or shares tile if previous tile has active fire)
         const followPos =
@@ -820,6 +857,10 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
     }
     const bonusNote = applyHazBonusAp();
     const msg = `${nextFf.callsign} desligou o Quadro Elétrico! Piso desenergizado e risco de curto eliminado (-1 PA).${bonusNote}`;
+    if (next.operations) {
+      next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', `${nextFf.callsign} desligou quadro elétrico.`);
+      next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', target);
+    }
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
   }
@@ -849,6 +890,10 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
       : fullPurge
         ? `${nextFf.callsign} fechou o Registro de Gás e purgou toda a nuvem do cômodo (-1 PA).${bonusNote}`
         : `${nextFf.callsign} fechou o Registro de Gás! Vazamento estancado e risco de explosão reduzido (-1 PA).${bonusNote}`;
+    if (next.operations) {
+      next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', `${nextFf.callsign} fechou válvula de ${isFuel ? 'combustível' : 'gás'}.`);
+      next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', target);
+    }
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'door', fxPos: target };
   }
@@ -861,6 +906,10 @@ export function performIsolate(state: TacticalGameState, ffId: string, target: G
     ensureMetrics(nextFf).hazardsIsolated += 1;
     const bonusNote = applyHazBonusAp();
     const msg = `${nextFf.callsign} isolou e resfriou o material inflamável, eliminando risco de flashover (-1 PA).${bonusNote}`;
+    if (next.operations) {
+      next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', `${nextFf.callsign} neutralizou inflamável/botijão.`);
+      next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', target);
+    }
     appendLog(next, msg);
     return { state: recomputeVisibility(next), ok: true, message: msg, sound: 'extinguisher', fxPos: target };
   }
@@ -1337,6 +1386,11 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
         if (isSafeZoneTile(next, nextFf.pos)) {
           victim.rescued = true;
           victim.referredForCare = true;
+          if (next.operations?.ambulanceActive) {
+            victim.stabilized = true;
+            victim.bleeding = false;
+            victim.hemorrhageControlled = true;
+          }
           victim.abandonedInHazard = false;
           ensureMetrics(nextFf).victimsRescued += 1;
         } else {
@@ -1353,10 +1407,16 @@ export function performCarryOrDrop(state: TacticalGameState, ffId: string, targe
     nextFf.carryingKind = null;
     nextFf.carryTurns = 0;
     const msg = rescuedNow
-      ? `${nextFf.callsign} concluiu o resgate no Ponto de Triagem (Zona Segura)!`
+      ? next.operations?.ambulanceActive
+        ? `${nextFf.callsign} entregou a vítima diretamente à equipe da Ambulância USA/SAMU na Zona Segura!`
+        : `${nextFf.callsign} concluiu o resgate no Ponto de Triagem (Zona Segura)!`
       : leftInDanger
         ? `${nextFf.callsign} deixou a vítima em área com risco ativo (-1 PA). Alerta de agravamento!`
         : `${nextFf.callsign} pousou a pessoa transportada no local (-1 PA).`;
+    if (rescuedNow && next.operations) {
+      next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', msg);
+      next.operations = pushRadioMessage(next.operations, next.turn, 'guarnicao', nextFf.callsign, msg, 'info', nextFf.pos);
+    }
     appendLog(next, msg);
     return { state: next, ok: true, message: msg, sound: rescuedNow ? 'rescue' : leftInDanger ? 'alarm' : 'pickup', fxPos: targetPos };
   }
@@ -1576,6 +1636,24 @@ export function performCallReinforcement(state: TacticalGameState): ActionResult
   next.selectedFirefighterId = reinforcement.id;
   next.activeMode = 'move';
   const msg = `Reforço chegou! ${reinforcement.name} posicionado na Zona Segura (4 PA · Extintor e Halligan).`;
+  if (next.operations) {
+    next.operations = {
+      ...next.operations,
+      supports: {
+        ...next.operations.supports,
+        bombeiros: {
+          ...next.operations.supports.bombeiros,
+          status: 'on_scene',
+          etaTurnsRemaining: 0,
+          requestedTurn: next.turn,
+          arrivedTurn: next.turn,
+          effectApplied: true,
+        },
+      },
+    };
+    next.operations = pushRadioMessage(next.operations, next.turn, 'apoio', 'Reforço · Chegada', msg, 'info', spawnPos);
+    next.operations = pushTraceDecision(next.operations, next.turn, 'apoio', msg);
+  }
   appendLog(next, msg);
   return {
     state: recomputeVisibility(next),
@@ -1825,10 +1903,113 @@ export function performRefillTruckFromHydrant(
 }
 
 /**
+ * Finds the best currently reachable water source (within max hose length and unobstructed path)
+ * for establishing or reconnecting a firefighter's hose line.
+ * Prefers connected hydrants (unlimited water), then ABT truck with water, then ABT truck as fallback.
+ */
+export function findBestHoseReconnectSource(
+  state: TacticalGameState,
+  ffId: string,
+): { sourceKind: WaterSourceKind; sourceId: string; pathLength: number; label: string } | null {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff || !hasEquipment(ff, 'hose')) return null;
+
+  const maxLen = WATER_CONFIG.hoseMaxLengthCells;
+  const candidates: Array<{
+    sourceKind: WaterSourceKind;
+    sourceId: string;
+    pathLength: number;
+    label: string;
+    priority: number;
+  }> = [];
+
+  for (const h of state.waterSystem.hydrants) {
+    if (!h.operational || !h.connected) continue;
+    const p = computeHosePath(state, h.pos, ff.pos, maxLen);
+    if (p) {
+      candidates.push({
+        sourceKind: 'hydrant',
+        sourceId: h.id,
+        pathLength: p.length - 1,
+        label: h.name,
+        priority: 0, // Best: continuous pressurized hydrant
+      });
+    }
+  }
+
+  const truckPath = computeHosePath(state, state.waterSystem.truckPos, ff.pos, maxLen);
+  if (truckPath) {
+    candidates.push({
+      sourceKind: 'truck',
+      sourceId: TRUCK_SOURCE_ID,
+      pathLength: truckPath.length - 1,
+      label: 'Viatura ABT-04',
+      priority: state.waterSystem.truckWaterLiters > 0 ? 1 : 2,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.priority - b.priority || a.pathLength - b.pathLength);
+  const best = candidates[0];
+  return {
+    sourceKind: best.sourceKind,
+    sourceId: best.sourceId,
+    pathLength: best.pathLength,
+    label: best.label,
+  };
+}
+
+/**
+ * Directly reconnects (or establishes) a firefighter's hose line to the best reachable active source (1 PA).
+ * If no source is reachable, explains the exact cause (distance > 8 cells or closed door/rubble).
+ */
+export function performReconnectBestHoseLine(
+  state: TacticalGameState,
+  ffId: string,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado.`);
+  if (ff.ap < 1) return fail(state, 'Pontos de ação insuficientes (requer 1 PA).');
+  if (!hasEquipment(ff, 'hose')) {
+    return fail(state, `${ff.callsign} não possui mangueira equipada para reconectar.`);
+  }
+
+  const best = findBestHoseReconnectSource(state, ffId);
+  if (best) {
+    return performEstablishHoseLine(state, ffId, best.sourceKind, best.sourceId);
+  }
+
+  // Helpful diagnostic: is the firefighter adjacent to an unconnected hydrant, too far, or blocked by a closed door?
+  const adjUnconnected = state.waterSystem.hydrants.find(
+    (h) => h.operational && !h.connected && manhattan(ff.pos, h.pos) <= 1,
+  );
+  if (adjUnconnected) {
+    return performConnectHydrant(state, ffId, adjUnconnected.pos);
+  }
+
+  const maxLen = WATER_CONFIG.hoseMaxLengthCells;
+  const longPathToTruck = computeHosePath(state, state.waterSystem.truckPos, ff.pos, 30);
+  if (longPathToTruck) {
+    const dist = longPathToTruck.length - 1;
+    return fail(
+      state,
+      `Fora de alcance para reconectar: trajeto até a ABT-04 tem ${dist} células (máx. ${maxLen}). Aproxime ${dist - maxLen} célula(s), manobre a ABT [K] ou conecte a um hidrante.`,
+    );
+  }
+
+  return fail(
+    state,
+    `Passagem bloqueada para reconectar a mangueira: abra portas fechadas ou remova escombros entre ${ff.callsign} e a ABT-04/hidrante (máx. ${maxLen} cél.).`,
+  );
+}
+
+/**
  * Unified map click handler for `'hose_line'` mode:
- * - Click ABT truck -> establish/reconnect hose line from truck
+ * - Click ABT truck (or adjacent safe-zone tile next to truck) -> establish/reconnect hose line from truck
  * - Click unconnected hydrant -> connect hydrant (and attach hose if equipped)
  * - Click connected hydrant -> attach hose (or refill ABT if adjacent and already attached / no hose)
+ * - Click firefighter's own cell or their broken hose line -> automatically reconnect to best reachable source
  */
 export function performHoseLineAction(
   state: TacticalGameState,
@@ -1864,9 +2045,30 @@ export function performHoseLineAction(
     return performEstablishHoseLine(state, ffId, 'truck', TRUCK_SOURCE_ID);
   }
 
+  // Clicking directly on the firefighter or along their disconnected/damaged hose line reconnects automatically!
+  const existingLine = getFirefighterHoseLine(state, ffId);
+  const clickedSelf = posEqual(targetPos, ff.pos);
+  const clickedBrokenLine =
+    existingLine &&
+    existingLine.status !== 'connected' &&
+    existingLine.path.some((p) => posEqual(p, targetPos));
+  if (hasEquipment(ff, 'hose') && (clickedSelf || clickedBrokenLine)) {
+    return performReconnectBestHoseLine(state, ffId);
+  }
+
+  // Clicking the safe-zone strip immediately beside the ABT truck also connects to ABT
+  const tp = state.waterSystem.truckPos;
+  if (
+    hasEquipment(ff, 'hose') &&
+    targetPos.x === tp.x + 1 &&
+    Math.abs(targetPos.y - tp.y) <= 1
+  ) {
+    return performEstablishHoseLine(state, ffId, 'truck', TRUCK_SOURCE_ID);
+  }
+
   return fail(
     state,
-    'Clique na Viatura ABT ou em um Hidrante para conectar/estender a linha de mangueira.',
+    'Clique na Viatura ABT, em um Hidrante ou no próprio bombeiro para conectar/reconectar a linha de mangueira.',
   );
 }
 

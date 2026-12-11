@@ -1,4 +1,5 @@
 import {
+  findBestHoseReconnectSource,
   getBreachCost,
   getHoseRange,
   getIsolateRange,
@@ -36,7 +37,13 @@ export interface SituationalPrompt {
   detail: string;
   recommendedMode?: ActionMode;
   actionLabel?: string;
-  quickAction?: 'resupply' | 'refill_truck' | 'toggle_scba' | 'end_turn' | 'select_next_ff';
+  quickAction?:
+    | 'resupply'
+    | 'refill_truck'
+    | 'reconnect_hose'
+    | 'toggle_scba'
+    | 'end_turn'
+    | 'select_next_ff';
 }
 
 export interface ActionAvailability {
@@ -161,13 +168,26 @@ export function buildSituationalPrompts(state: TacticalGameState): SituationalPr
         ),
       );
       if (hasFireNear || (activeHoseLine && activeHoseLine.status !== 'connected') || state.waterSystem.truckWaterLiters === 0) {
+        const bestSource = findBestHoseReconnectSource(state, ff.id);
+        const canQuickReconnect =
+          Boolean(bestSource) &&
+          (!activeHoseLine || activeHoseLine.status === 'disconnected' || activeHoseLine.status === 'damaged');
         prompts.push({
           id: 'hose_no_water',
-          severity: state.waterSystem.truckWaterLiters === 0 ? 'warning' : 'action',
-          title: 'Mangueira indisponível para disparo',
-          detail: `${delivery.reason} Extintores continuam funcionando sem água.`,
-          recommendedMode: 'hose_line',
-          actionLabel: 'Linha [H]',
+          severity:
+            state.waterSystem.truckWaterLiters === 0 || (activeHoseLine && activeHoseLine.status !== 'connected')
+              ? 'warning'
+              : 'action',
+          title:
+            activeHoseLine && activeHoseLine.status !== 'connected'
+              ? 'Linha de mangueira interrompida'
+              : 'Mangueira indisponível para disparo',
+          detail: canQuickReconnect
+            ? `${delivery.reason} Clique em Reconectar (1 PA) para acoplar novamente a ${bestSource!.label}.`
+            : `${delivery.reason} Extintores continuam funcionando sem água.`,
+          recommendedMode: canQuickReconnect ? undefined : 'hose_line',
+          quickAction: canQuickReconnect ? 'reconnect_hose' : undefined,
+          actionLabel: canQuickReconnect ? 'Reconectar (1 PA)' : 'Linha [H]',
         });
       }
     }
@@ -497,7 +517,9 @@ export function evaluateFirefighterActions(
             ? 'Linha'
             : 'Hidrante',
       shortDescription:
-        'Conecta hidrante (abastecimento contínuo) ou estende mangueira até 8 células.',
+        activeHoseLine && activeHoseLine.status !== 'connected'
+          ? 'Reconecta a mangueira à ABT-04 ou hidrante conectado (clique na ABT, hidrante ou no próprio bombeiro, máx. 8 cél.).'
+          : 'Conecta hidrante (abastecimento contínuo) ou estende mangueira até 8 células.',
       keyHint: 'H',
       apCost: 1,
       costLabel: '1 PA',
@@ -505,7 +527,8 @@ export function evaluateFirefighterActions(
       disabledReason: baseReason(1),
       visible: hasHose || nearAnyHydrant,
       contextRelevant:
-        hoseLineTargets > 0 && (!activeHoseLine || activeHoseLine.status !== 'connected' || nearAnyHydrant),
+        Boolean(activeHoseLine && activeHoseLine.status !== 'connected') ||
+        (hoseLineTargets > 0 && (!activeHoseLine || nearAnyHydrant)),
       validTargetCount: hoseLineTargets,
       category: 'combate',
     },

@@ -315,6 +315,12 @@ export function saveCampaignState(campaign: CampaignState): void {
   }
 }
 
+export function resetCampaignState(): CampaignState {
+  const fresh = createInitialCampaignState();
+  saveCampaignState(fresh);
+  return fresh;
+}
+
 export function toggleCampaignHardcore(campaign: CampaignState): CampaignState {
   const next: CampaignState = {
     ...campaign,

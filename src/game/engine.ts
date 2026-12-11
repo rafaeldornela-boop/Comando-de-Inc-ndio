@@ -8,6 +8,12 @@ import {
 } from './humanFactors';
 import { MISSION_RESIDENCIA_ALMEIDA, MissionBlueprint } from './missions';
 import {
+  advanceOperationsTurn,
+  applyPreparationPlanToFirefighters,
+  buildTraceabilityReport,
+  createInitialOperationsState,
+} from './operations';
+import {
   ActionMode,
   CommandGrade,
   GamePhase,
@@ -15,6 +21,7 @@ import {
   HumanConsequencesReport,
   IndividualXpEntry,
   MissionOutcome,
+  MissionPreparationPlan,
   OutcomeClassification,
   TacticalGameState,
 } from './types';
@@ -72,11 +79,15 @@ export function createInitialMissionState(
   blueprint: MissionBlueprint = MISSION_RESIDENCIA_ALMEIDA,
   initialPhase: GamePhase = 'title',
   campaign?: CampaignState,
+  preparationPlan?: MissionPreparationPlan,
 ): TacticalGameState {
   const rawFirefighters = blueprint.createFirefighters();
-  const hydrated = campaign
-    ? applyRosterToMissionFirefighters(rawFirefighters, campaign)
-    : rawFirefighters;
+  const hydrated =
+    campaign && preparationPlan
+      ? applyPreparationPlanToFirefighters(rawFirefighters, campaign, preparationPlan)
+      : campaign
+        ? applyRosterToMissionFirefighters(rawFirefighters, campaign)
+        : rawFirefighters;
   const firefighters = hydrated.map((ff) => ({
     ...ff,
     smokeExposure: ff.smokeExposure ?? 0,
@@ -85,6 +96,21 @@ export function createInitialMissionState(
     operationalCondition: computeFirefighterOperationalCondition(ff),
     actionMetrics: ff.actionMetrics ? { ...ff.actionMetrics } : createEmptyActionMetrics(),
   }));
+
+  const abtWaterLiters =
+    blueprint.config.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters;
+  const waterSystem = createInitialWaterSystem(
+    blueprint.config.hydrants ?? [],
+    blueprint.config.truckInitialPos ?? WATER_CONFIG.defaultTruckPos,
+    abtWaterLiters,
+  );
+  const operations = createInitialOperationsState(
+    blueprint.config,
+    firefighters,
+    waterSystem.truckWaterLiters,
+    waterSystem.truckFlowRateLpm,
+    preparationPlan,
+  );
 
   const base: TacticalGameState = {
     phase: initialPhase,
@@ -108,14 +134,11 @@ export function createInitialMissionState(
     surprisesDiscovered: [],
     fieldAlert: null,
     hardcoreMode: campaign?.hardcoreMode ?? false,
-    waterSystem: createInitialWaterSystem(
-      blueprint.config.hydrants ?? [],
-      blueprint.config.truckInitialPos ?? WATER_CONFIG.defaultTruckPos,
-      blueprint.config.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters,
-    ),
+    waterSystem,
+    operations,
     lastTurnEvents: [],
     actionLog: [
-      `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição posicionada junto à viatura ABT (${blueprint.config.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters} L de água).`,
+      `[${blueprint.config.occurrenceCode ?? 'OC'}] ${blueprint.config.title}: guarnição posicionada junto à viatura ABT (${abtWaterLiters} L de água).`,
       blueprint.config.uncertaintyHint ?? 'Explore com cautela — informações do despacho são preliminares.',
     ],
     outcome: null,
@@ -349,6 +372,7 @@ export function buildOutcomeSnapshot(
       sourcesUsed: [...state.waterSystem.telemetry.sourcesUsed],
     },
     humanReport,
+    traceabilityReport: buildTraceabilityReport(state),
     decisionsSummary,
   };
 }
@@ -446,6 +470,8 @@ export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
     if (firstOp) next.selectedFirefighterId = firstOp.id;
   }
 
+  next = advanceOperationsTurn(next, allEvents);
+  next = advanceOperationsTurn(next, allEvents);
   next = recomputeVisibility(next);
   next = evaluateMissionOutcome(next);
   return next;

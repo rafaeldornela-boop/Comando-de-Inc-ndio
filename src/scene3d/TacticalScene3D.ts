@@ -1648,6 +1648,31 @@ export class TacticalScene3D {
     _v2.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _v2.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_v2, this.camera);
+
+    // 1. Prioritize direct 3D hits on hydrants so angled clicks on tall hydrant cylinders always hit their exact tile
+    for (const h of this.state.waterSystem.hydrants) {
+      const hv = this.hydrantVisuals.get(h.id);
+      if (hv && this.raycaster.intersectObject(hv.root, true).length > 0) {
+        return { ...h.pos };
+      }
+    }
+
+    // 2. Prioritize direct 3D hits on the ABT fire truck (tall cab/body at x=0 otherwise projects onto x=-1 out-of-bounds!)
+    if (this.fireTruck && this.state.activeMode !== 'truck_pos') {
+      if (this.raycaster.intersectObject(this.fireTruck.group, true).length > 0) {
+        return { ...this.state.waterSystem.truckPos };
+      }
+    }
+
+    // 3. In hose_line mode, clicking the selected firefighter's 3D figure also targets their tile for quick reconnect
+    if (this.state.activeMode === 'hose_line') {
+      const selFf = this.state.firefighters.find((f) => f.id === this.state.selectedFirefighterId);
+      const ffVis = selFf ? this.ffVisuals.get(selFf.id) : undefined;
+      if (selFf && ffVis && this.raycaster.intersectObject(ffVis.root, true).length > 0) {
+        return { ...selFf.pos };
+      }
+    }
+
     const hit = this.raycaster.ray.intersectPlane(_groundPlane, _v3A);
     if (!hit) return null;
     return this.worldToGrid(hit.x, hit.z);
