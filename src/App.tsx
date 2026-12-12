@@ -8,6 +8,12 @@ import { StationScreen } from './components/StationScreen';
 import { TacticalBottomDock, TacticalOverlays, TacticalTopBar } from './components/TacticalHUD';
 import { TitleScreen } from './components/TitleScreen';
 import { TrainingCenterModal } from './components/TrainingCenterModal';
+import {
+  GraphicsQualityPreference,
+  GraphicsQualityTier,
+  loadGraphicsQualityPreference,
+  saveGraphicsQualityPreference,
+} from './scene3d/graphicsQuality';
 import { SceneActionFx } from './scene3d/TacticalScene3D';
 import { TacticalViewport3D } from './scene3d/TacticalViewport3D';
 import {
@@ -128,8 +134,12 @@ export function App() {
   const [muted, setMuted] = useState(false);
   const [showLogDrawer, setShowLogDrawer] = useState(false);
   const [opsDrawerTab, setOpsDrawerTab] = useState<OpsDrawerTab>('command');
+  const [qualityPreference, setQualityPreference] = useState<GraphicsQualityPreference>(() =>
+    loadGraphicsQualityPreference(),
+  );
+  const [activeQualityTier, setActiveQualityTier] = useState<GraphicsQualityTier>('high');
   const [feedbackText, setFeedbackText] = useState(
-    'Selecione um bombeiro (1–4) e clique no mapa para movimentar ou executar ações.',
+    'Selecione um bombeiro (1–4) ou toque no mapa para movimentar e executar ações.',
   );
 
   // Progressive Tutorial & Training Center State (persisted independently of campaign saves)
@@ -358,6 +368,12 @@ export function App() {
   const handleToggleMute = useCallback(() => {
     const nextMuted = soundEngine.toggleMute();
     setMuted(nextMuted);
+  }, []);
+
+  const handleChangeQualityPreference = useCallback((pref: GraphicsQualityPreference) => {
+    setQualityPreference(pref);
+    saveGraphicsQualityPreference(pref);
+    soundEngine.play('select');
   }, []);
 
   const applyActionResult = useCallback(
@@ -1078,7 +1094,7 @@ export function App() {
   );
 
   return (
-    <div className="relative w-full h-full bg-[#0D1218] overflow-hidden select-none flex flex-col">
+    <div className="relative w-full h-full min-h-0 bg-[#0D1218] overflow-hidden select-none flex flex-col">
       {showTacticalHud && (
         <TacticalTopBar
           state={gameState}
@@ -1086,6 +1102,9 @@ export function App() {
           isTurnAnimating={isTurnAnimating}
           showLogDrawer={showLogDrawer}
           tutorialActive={Boolean(tutorialGuidance)}
+          qualityPreference={qualityPreference}
+          activeQualityTier={activeQualityTier}
+          onChangeQualityPreference={handleChangeQualityPreference}
           onCallReinforcement={handleCallReinforcement}
           onTogglePositionTruck={handleTogglePositionTruck}
           onOpenTrainingCenter={() => handleOpenTrainingCenter(tutorialGuidance?.step.moduleId)}
@@ -1107,6 +1126,8 @@ export function App() {
           turnAnimNonce={turnAnimNonce}
           turnAnimDurationMs={TURN_ANIMATION_MS}
           isTitleShowcase={isTitle || isStation || isDispatch}
+          qualityPreference={qualityPreference}
+          onActiveQualityTierChange={setActiveQualityTier}
           onTileClick={handleTileClick}
           onTileRightClick={handleTileRightClick}
         />

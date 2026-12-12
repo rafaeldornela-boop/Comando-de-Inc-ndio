@@ -23,6 +23,17 @@ import { buildScenarioEnvironment, getScenarioVisualConfig } from './environment
 import { buildTilePropComposition } from './props';
 import { createLabelSprite, createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
+  computeEffectivePixelRatio,
+  DeviceGraphicsCapabilities,
+  GraphicsQualityConfig,
+  GraphicsQualityPreference,
+  GraphicsQualityTier,
+  probeDeviceGraphicsCapabilities,
+  resolveGraphicsConfig,
+  stepDownQualityTier,
+} from './graphicsQuality';
+import { DEFAULT_GESTURE_OPTIONS, TacticalGestureTracker } from './touchGestures';
+import {
   animateArticulatedVictim,
   ArticulatedVictimVisual,
   createCarriedVictimModel,
@@ -45,20 +56,6 @@ const _v2 = new THREE.Vector2();
 const _v3A = new THREE.Vector3();
 const _v3B = new THREE.Vector3();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-
-function detectSoftwareGl(): boolean {
-  try {
-    const gl = document.createElement('canvas').getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
-  }
-}
 
 function getModeColorHex(mode: ActionMode): number {
   switch (mode) {
@@ -166,6 +163,12 @@ interface FxVisual {
 export class TacticalScene3D {
   private container: HTMLElement;
   private isSoftwareGl: boolean;
+  private deviceCaps: DeviceGraphicsCapabilities;
+  private qualityPreference: GraphicsQualityPreference;
+  private qualityConfig: GraphicsQualityConfig;
+  private onQualityChange?: (tier: GraphicsQualityTier) => void;
+  private slowFrameDurationMs = 0;
+  private lastRenderMs = 0;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -217,9 +220,9 @@ export class TacticalScene3D {
   private desiredTarget = new THREE.Vector3(0, 0, 0.2);
   private transitioningCamera = false;
 
-  // Input tracking (distinguish click vs drag)
-  private pointerDownPos = { x: 0, y: 0 };
-  private pointerDownBtn = -1;
+  // Input tracking (distinguish tap vs pan vs pinch vs long-press)
+  private gestureTracker = new TacticalGestureTracker();
+  private longPressTimerId: number | null = null;
   private keysHeld = new Set<string>();
 
   private onTileClick: (pos: GridPos) => void;
@@ -238,7 +241,9 @@ export class TacticalScene3D {
     callbacks: {
       onTileClick: (pos: GridPos) => void;
       onTileRightClick: (pos: GridPos) => void;
+      onQualityChange?: (tier: GraphicsQualityTier) => void;
     },
+    initialQualityPreference: GraphicsQualityPreference = 'auto',
   ) {
     this.container = container;
     this.state = initialState;
@@ -247,24 +252,31 @@ export class TacticalScene3D {
     this.isTitleShowcase = isTitleShowcase;
     this.onTileClick = callbacks.onTileClick;
     this.onTileRightClick = callbacks.onTileRightClick;
+    this.onQualityChange = callbacks.onQualityChange;
 
-    this.isSoftwareGl = detectSoftwareGl();
+    this.deviceCaps = probeDeviceGraphicsCapabilities();
+    this.isSoftwareGl = this.deviceCaps.isSoftwareGl;
+    this.qualityPreference = initialQualityPreference;
+    this.qualityConfig = resolveGraphicsConfig(this.deviceCaps, this.qualityPreference);
 
-    // 1. Renderer setup with Software-WebGL guard & ACESFilmic pipeline
+    // 1. Renderer setup with Adaptive Quality Tier, Software-WebGL guard & ACESFilmic pipeline
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      antialias: this.qualityConfig.antialias,
+      powerPreference: this.qualityConfig.tier === 'low' ? 'default' : 'high-performance',
       preserveDrawingBuffer: true,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.setPixelRatio(
+      computeEffectivePixelRatio(window.devicePixelRatio || 1, this.qualityConfig),
+    );
+    this.renderer.shadowMap.enabled = this.qualityConfig.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     this.renderer.domElement.setAttribute('data-testid', 'tactical-map-canvas');
     this.renderer.domElement.setAttribute('aria-label', 'Cenário tático 3D da ocorrência de incêndio');
     container.appendChild(this.renderer.domElement);
@@ -279,21 +291,29 @@ export class TacticalScene3D {
     this.scene.environment = this.envRT.texture;
     pmrem.dispose();
 
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    const anisotropy = Math.min(
+      this.renderer.capabilities.getMaxAnisotropy(),
+      this.qualityConfig.maxAnisotropyCap,
+    );
+    this.textures = createProceduralTextures(anisotropy);
 
-    // 3. Camera & OrbitControls
-    const w = Math.max(300, container.clientWidth);
-    const h = Math.max(240, container.clientHeight);
+    // 3. Camera & Touch-Optimized OrbitControls
+    const w = Math.max(280, container.clientWidth);
+    const h = Math.max(220, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(40, w / h, 0.2, 120);
     this.camera.position.set(1.8, 10.6, 10.8);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.08;
+    this.controls.dampingFactor = 0.085;
+    this.controls.screenSpacePanning = false;
+    this.controls.panSpeed = 1.0;
+    this.controls.zoomSpeed = 1.1;
+    this.controls.rotateSpeed = 0.65;
     this.controls.minPolarAngle = 0.12;
     this.controls.maxPolarAngle = 1.16;
-    this.controls.minDistance = 6.5;
-    this.controls.maxDistance = 36;
+    this.controls.minDistance = 5.5;
+    this.controls.maxDistance = 38;
     this.controls.target.set(0, 0, 0.1);
     this.controls.mouseButtons = {
       LEFT: null as unknown as THREE.MOUSE, // Reserve left-click cleanly for tactical tile actions!
@@ -302,10 +322,13 @@ export class TacticalScene3D {
     };
     this.controls.touches = {
       ONE: THREE.TOUCH.PAN,
-      TWO: THREE.TOUCH.DOLLY_ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
     };
     this.controls.addEventListener('start', () => {
       this.transitioningCamera = false;
+    });
+    this.controls.addEventListener('change', () => {
+      this.clampCameraTarget();
     });
 
     // 4. Balanced 3-Point Nocturnal + Firelight Rig
@@ -401,8 +424,11 @@ export class TacticalScene3D {
     // Warm angled key light (moon/emergency scene floodlight)
     this.keyLight = new THREE.DirectionalLight(0xfff1dc, 1.48);
     this.keyLight.position.set(-8, 15, 9);
-    this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.castShadow = this.qualityConfig.shadowsEnabled;
+    this.keyLight.shadow.mapSize.set(
+      this.qualityConfig.shadowMapSize,
+      this.qualityConfig.shadowMapSize,
+    );
     this.keyLight.shadow.camera.near = 2;
     this.keyLight.shadow.camera.far = 36;
     const d = 10;
@@ -460,16 +486,16 @@ export class TacticalScene3D {
       }),
       living_room: new THREE.MeshStandardMaterial({
         map: this.textures.woodFloor,
-        bumpMap: this.textures.bumpNoise,
-        bumpScale: 0.015,
+        bumpMap: this.qualityConfig.useBumpMaps ? this.textures.bumpNoise : null,
+        bumpScale: this.qualityConfig.useBumpMaps ? 0.015 : 0,
         color: 0xffffff,
         roughness: 0.72,
         metalness: 0.05,
       }),
       bedroom: new THREE.MeshStandardMaterial({
         map: this.textures.woodFloor,
-        bumpMap: this.textures.bumpNoise,
-        bumpScale: 0.015,
+        bumpMap: this.qualityConfig.useBumpMaps ? this.textures.bumpNoise : null,
+        bumpScale: this.qualityConfig.useBumpMaps ? 0.015 : 0,
         color: 0xe7d8c9,
         roughness: 0.76,
         metalness: 0.04,
@@ -560,8 +586,8 @@ export class TacticalScene3D {
       }),
       rural_house: new THREE.MeshStandardMaterial({
         map: this.textures.woodFloor,
-        bumpMap: this.textures.bumpNoise,
-        bumpScale: 0.015,
+        bumpMap: this.qualityConfig.useBumpMaps ? this.textures.bumpNoise : null,
+        bumpScale: this.qualityConfig.useBumpMaps ? 0.015 : 0,
         color: 0xdcc7ae,
         roughness: 0.78,
         metalness: 0.04,
@@ -1277,13 +1303,19 @@ export class TacticalScene3D {
         }
         tv.emberMesh.visible = canSeeHazard && tile.ember && tile.fire === 0;
 
-        // Volumetric Smoke Plumes
+        // Volumetric Smoke Plumes (layer count scales with device graphics tier)
         const showSmoke = canSeeHazard && tile.smoke > 0;
+        const maxLayers = this.qualityConfig.maxSmokeLayersPerTile;
+        const visibleLayerCount = Math.min(tile.smoke, maxLayers);
         tv.smokeSprites.forEach((sp, idx) => {
-          sp.visible = showSmoke && idx < tile.smoke;
+          sp.visible = showSmoke && idx < visibleLayerCount;
           if (sp.visible) {
             const sm = sp.material as THREE.SpriteMaterial;
-            sm.opacity = tile.smoke === 1 ? 0.25 : tile.smoke === 2 ? 0.48 : 0.72;
+            const singleLayerBoost = maxLayers === 1 && tile.smoke >= 2 ? 0.14 : 0;
+            sm.opacity = Math.min(
+              0.84,
+              (tile.smoke === 1 ? 0.25 : tile.smoke === 2 ? 0.48 : 0.72) + singleLayerBoost,
+            );
             sm.color.setHex(tile.smoke >= 3 ? 0x1e293b : tile.smoke === 2 ? 0x475569 : 0x94a3b8);
           }
         });
@@ -1336,10 +1368,11 @@ export class TacticalScene3D {
       }
     }
 
-    // Reposition dynamic fire PointLights onto the top 4 strongest fires
+    // Reposition dynamic fire PointLights onto the top N strongest fires (bounded by quality tier)
     strongFires.sort((a, b) => b.intensity - a.intensity);
+    const maxActiveFireLights = this.qualityConfig.maxFireLights;
     for (let i = 0; i < this.fireLights.length; i++) {
-      const f = strongFires[i];
+      const f = i < maxActiveFireLights ? strongFires[i] : undefined;
       const light = this.fireLights[i];
       if (f) {
         light.position.set(f.x, 0.95, f.z);
@@ -1603,6 +1636,53 @@ export class TacticalScene3D {
     }
   }
 
+  public getQualityTier(): GraphicsQualityTier {
+    return this.qualityConfig.tier;
+  }
+
+  public isSoftwareWebGL(): boolean {
+    return this.isSoftwareGl;
+  }
+
+  public setQualityPreference(pref: GraphicsQualityPreference): GraphicsQualityTier {
+    this.qualityPreference = pref;
+    const nextConfig = resolveGraphicsConfig(this.deviceCaps, pref);
+    this.applyQualityConfig(nextConfig);
+    return this.qualityConfig.tier;
+  }
+
+  private applyQualityConfig(nextConfig: GraphicsQualityConfig): void {
+    const tierChanged = nextConfig.tier !== this.qualityConfig.tier;
+    this.qualityConfig = nextConfig;
+    this.slowFrameDurationMs = 0;
+
+    this.renderer.setPixelRatio(
+      computeEffectivePixelRatio(window.devicePixelRatio || 1, this.qualityConfig),
+    );
+    this.renderer.shadowMap.enabled = this.qualityConfig.shadowsEnabled;
+    if (this.keyLight) {
+      this.keyLight.castShadow = this.qualityConfig.shadowsEnabled;
+      if (
+        this.qualityConfig.shadowsEnabled &&
+        this.keyLight.shadow.mapSize.x !== this.qualityConfig.shadowMapSize
+      ) {
+        this.keyLight.shadow.mapSize.set(
+          this.qualityConfig.shadowMapSize,
+          this.qualityConfig.shadowMapSize,
+        );
+        this.keyLight.shadow.map?.dispose();
+        this.keyLight.shadow.map = null;
+      }
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.handleResize();
+    this.syncState(this.state, this.isTitleShowcase);
+
+    if (tierChanged) {
+      this.onQualityChange?.(this.qualityConfig.tier);
+    }
+  }
+
   public setCameraViewMode(mode: CameraViewMode): void {
     this.cameraPresetMode = mode;
     this.applyCameraPreset(mode, false);
@@ -1619,10 +1699,52 @@ export class TacticalScene3D {
     this.applyCameraPreset('isometric', false);
   }
 
+  public zoomBy(factor: number): void {
+    this.transitioningCamera = false;
+    _v3A.copy(this.camera.position).sub(this.controls.target);
+    const currentDist = _v3A.length();
+    const nextDist = THREE.MathUtils.clamp(
+      currentDist * factor,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    if (currentDist > 0.001) {
+      _v3A.multiplyScalar(nextDist / currentDist);
+      this.desiredTarget.copy(this.controls.target);
+      this.desiredCamPos.copy(this.controls.target).add(_v3A);
+      this.transitioningCamera = true;
+    }
+  }
+
+  private clampCameraTarget(): void {
+    if (this.isTitleShowcase) return;
+    const maxX = Math.max(4.5, this.gridW * 0.48);
+    const maxZ = Math.max(3.8, this.gridH * 0.48);
+    const prevX = this.controls.target.x;
+    const prevY = this.controls.target.y;
+    const prevZ = this.controls.target.z;
+
+    const clampedX = THREE.MathUtils.clamp(prevX, -maxX, maxX);
+    const clampedY = 0;
+    const clampedZ = THREE.MathUtils.clamp(prevZ, -maxZ, maxZ);
+
+    const dx = clampedX - prevX;
+    const dy = clampedY - prevY;
+    const dz = clampedZ - prevZ;
+    if (dx !== 0 || dy !== 0 || dz !== 0) {
+      this.controls.target.set(clampedX, clampedY, clampedZ);
+      this.camera.position.x += dx;
+      this.camera.position.y += dy;
+      this.camera.position.z += dz;
+    }
+  }
+
   private applyCameraPreset(mode: CameraViewMode, instant: boolean): void {
     const aspect = this.camera.aspect || 1.6;
-    const isNarrow = aspect < 0.85;
-    const distScale = isNarrow ? 1.88 : 1.0;
+    const distScale =
+      aspect < 1.15
+        ? THREE.MathUtils.clamp(1.18 / Math.max(0.45, aspect), 1.0, 2.05)
+        : 1.0;
 
     // Slight right shift on desktop Title screen so house shines beside left-third Title lockup
     const titleShiftX = this.isTitleShowcase && aspect >= 1.1 ? -2.0 : 0;
@@ -1633,8 +1755,8 @@ export class TacticalScene3D {
     } else {
       const angles = [0.16, Math.PI / 2 + 0.16, Math.PI + 0.16, (Math.PI * 3) / 2 + 0.16];
       const theta = angles[this.cameraAzimuthIdx] ?? 0.16;
-      const radius = 10.6 * distScale;
-      const height = 10.8 * distScale;
+      const radius = 10.4 * distScale;
+      const height = 10.6 * distScale;
       this.desiredCamPos.set(
         titleShiftX + Math.sin(theta) * radius,
         height,
@@ -1659,7 +1781,59 @@ export class TacticalScene3D {
     _v2.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_v2, this.camera);
 
-    // 1. Prioritize direct 3D hits on hydrants so angled clicks on tall hydrant cylinders always hit their exact tile
+    const activeMode = this.state.activeMode;
+
+    // 1. Prioritize direct 3D hits on firefighters (improves touch & angled-camera firefighter selection/targeting!)
+    if (
+      activeMode === 'move' ||
+      activeMode === 'hose_line' ||
+      activeMode === 'trade' ||
+      activeMode === 'support' ||
+      activeMode === 'first_aid'
+    ) {
+      let bestFfPos: GridPos | null = null;
+      let bestFfDist = Infinity;
+      for (const ff of this.state.firefighters) {
+        const ffVis = this.ffVisuals.get(ff.id);
+        if (!ffVis || !ffVis.root.visible) continue;
+        if (activeMode === 'hose_line' && ff.id !== this.state.selectedFirefighterId) continue;
+        const hits = this.raycaster.intersectObject(ffVis.root, true);
+        if (hits.length > 0 && hits[0].distance < bestFfDist) {
+          bestFfDist = hits[0].distance;
+          bestFfPos = { ...ff.pos };
+        }
+      }
+      if (bestFfPos) {
+        return bestFfPos;
+      }
+    }
+
+    // 2. Prioritize direct 3D hits on visible victims / POIs for accurate touch inspection & rescue targeting
+    if (
+      activeMode === 'move' ||
+      activeMode === 'inspect' ||
+      activeMode === 'first_aid' ||
+      activeMode === 'carry' ||
+      activeMode === 'breach'
+    ) {
+      let bestPoiPos: GridPos | null = null;
+      let bestPoiDist = Infinity;
+      for (const poi of this.state.pois) {
+        if (poi.rescued || poi.lost || poi.carriedBy) continue;
+        const pv = this.poiVisuals.get(poi.id);
+        if (!pv || !pv.root.visible) continue;
+        const hits = this.raycaster.intersectObject(pv.root, true);
+        if (hits.length > 0 && hits[0].distance < bestPoiDist) {
+          bestPoiDist = hits[0].distance;
+          bestPoiPos = { ...poi.pos };
+        }
+      }
+      if (bestPoiPos) {
+        return bestPoiPos;
+      }
+    }
+
+    // 3. Prioritize direct 3D hits on hydrants so angled taps on tall hydrant cylinders always hit their exact tile
     for (const h of this.state.waterSystem.hydrants) {
       const hv = this.hydrantVisuals.get(h.id);
       if (hv && this.raycaster.intersectObject(hv.root, true).length > 0) {
@@ -1667,25 +1841,23 @@ export class TacticalScene3D {
       }
     }
 
-    // 2. Prioritize direct 3D hits on the ABT fire truck (tall cab/body at x=0 otherwise projects onto x=-1 out-of-bounds!)
-    if (this.fireTruck && this.state.activeMode !== 'truck_pos') {
+    // 4. Prioritize direct 3D hits on the ABT fire truck (tall cab/body at x=0 otherwise projects onto x=-1 out-of-bounds!)
+    if (this.fireTruck && activeMode !== 'truck_pos') {
       if (this.raycaster.intersectObject(this.fireTruck.group, true).length > 0) {
         return { ...this.state.waterSystem.truckPos };
-      }
-    }
-
-    // 3. In hose_line mode, clicking the selected firefighter's 3D figure also targets their tile for quick reconnect
-    if (this.state.activeMode === 'hose_line') {
-      const selFf = this.state.firefighters.find((f) => f.id === this.state.selectedFirefighterId);
-      const ffVis = selFf ? this.ffVisuals.get(selFf.id) : undefined;
-      if (selFf && ffVis && this.raycaster.intersectObject(ffVis.root, true).length > 0) {
-        return { ...selFf.pos };
       }
     }
 
     const hit = this.raycaster.ray.intersectPlane(_groundPlane, _v3A);
     if (!hit) return null;
     return this.worldToGrid(hit.x, hit.z);
+  }
+
+  private clearLongPressTimer(): void {
+    if (this.longPressTimerId !== null) {
+      window.clearTimeout(this.longPressTimerId);
+      this.longPressTimerId = null;
+    }
   }
 
   private updateHoverPath(): void {
@@ -1717,12 +1889,47 @@ export class TacticalScene3D {
 
   private onPointerDown = (e: PointerEvent) => {
     if (this.isTitleShowcase) return;
-    this.pointerDownPos = { x: e.clientX, y: e.clientY };
-    this.pointerDownBtn = e.button;
+    this.clearLongPressTimer();
+    const now = performance.now();
+    const res = this.gestureTracker.onPointerDown(
+      e.pointerId,
+      e.pointerType,
+      e.button,
+      e.clientX,
+      e.clientY,
+      now,
+    );
+    if (res.startLongPressCandidate) {
+      const pid = e.pointerId;
+      this.longPressTimerId = window.setTimeout(() => {
+        this.longPressTimerId = null;
+        const triggered = this.gestureTracker.tryTriggerLongPress(pid, performance.now());
+        if (triggered.triggered) {
+          const tile = this.raycastGrid(triggered.clientX, triggered.clientY);
+          if (tile) {
+            this.onTileRightClick(tile);
+          }
+        }
+      }, DEFAULT_GESTURE_OPTIONS.longPressMs);
+    }
   };
 
   private onPointerMove = (e: PointerEvent) => {
     if (this.isTitleShowcase) return;
+    const moveRes = this.gestureTracker.onPointerMove(e.pointerId, e.clientX, e.clientY);
+    if (moveRes.movedBeyondSlop || this.gestureTracker.isMultiTouchActive()) {
+      this.clearLongPressTimer();
+    }
+
+    // Avoid costly per-move hover raycasting on touch screens during camera pan/pinch
+    if (e.pointerType === 'touch') {
+      if (this.hoverMesh.visible) {
+        this.hoverMesh.visible = false;
+        this.pathLine.visible = false;
+      }
+      return;
+    }
+
     const tile = this.raycastGrid(e.clientX, e.clientY);
     this.hoveredTile = tile;
     if (tile) {
@@ -1736,17 +1943,28 @@ export class TacticalScene3D {
 
   private onPointerUp = (e: PointerEvent) => {
     if (this.isTitleShowcase) return;
-    const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-    if (dist > 8) return; // User dragged camera — ignore as click
+    this.clearLongPressTimer();
+    const result = this.gestureTracker.onPointerUp(
+      e.pointerId,
+      e.clientX,
+      e.clientY,
+      performance.now(),
+    );
+    if (result.kind !== 'tap') return;
 
-    const tile = this.raycastGrid(e.clientX, e.clientY);
+    const tile = this.raycastGrid(result.clientX, result.clientY);
     if (!tile) return;
 
-    if (this.pointerDownBtn === 0) {
+    if (result.button === 0) {
       this.onTileClick(tile);
-    } else if (this.pointerDownBtn === 2) {
+    } else if (result.button === 2) {
       this.onTileRightClick(tile);
     }
+  };
+
+  private onPointerCancel = (e: PointerEvent) => {
+    this.clearLongPressTimer();
+    this.gestureTracker.onPointerCancel(e.pointerId);
   };
 
   private onContextMenu = (e: MouseEvent) => {
@@ -1765,6 +1983,8 @@ export class TacticalScene3D {
 
   private onBlur = () => {
     this.keysHeld.clear();
+    this.clearLongPressTimer();
+    this.gestureTracker.reset();
   };
 
   private bindEvents(): void {
@@ -1772,6 +1992,7 @@ export class TacticalScene3D {
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerCancel);
     dom.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
@@ -1780,14 +2001,18 @@ export class TacticalScene3D {
 
   private handleResize(): void {
     const rect = this.container.getBoundingClientRect();
-    const w = Math.max(300, Math.floor(rect.width));
-    const h = Math.max(240, Math.floor(rect.height));
-    const prevNarrow = (this.camera.aspect || 1.6) < 0.85;
+    const w = Math.max(280, Math.floor(rect.width));
+    const h = Math.max(220, Math.floor(rect.height));
+    const prevAspect = this.camera.aspect || 1.6;
     const nextAspect = w / h;
     this.camera.aspect = nextAspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
-    if (this.isTitleShowcase || prevNarrow !== nextAspect < 0.85) {
+    if (
+      this.isTitleShowcase ||
+      Math.abs(prevAspect - nextAspect) > 0.25 ||
+      (prevAspect < 1.0) !== (nextAspect < 1.0)
+    ) {
       this.applyCameraPreset(this.isTitleShowcase ? 'isometric' : this.cameraPresetMode, true);
     }
     this.renderer.render(this.scene, this.camera);
@@ -1819,10 +2044,41 @@ export class TacticalScene3D {
     if (this.disposed) return;
 
     const now = performance.now();
-    const dt = Math.min(0.05, (now - this.lastTickMs) / 1000);
+
+    // Respect frame pacing cap on low-end mobile GPUs (non-software WebGL) to reduce heat & battery drain
+    if (
+      !this.isSoftwareGl &&
+      this.qualityConfig.targetFrameIntervalMs > 0 &&
+      now - this.lastRenderMs < this.qualityConfig.targetFrameIntervalMs
+    ) {
+      this.frameId = window.requestAnimationFrame(this.tick);
+      return;
+    }
+
+    const rawFrameMs = now - this.lastTickMs;
+    const dt = Math.min(0.05, rawFrameMs / 1000);
     this.lastTickMs = now;
+    this.lastRenderMs = now;
     this.elapsedSec += dt;
     const t = this.elapsedSec;
+
+    // Adaptive FPS watchdog: smoothly step down one tier if sustained frame times exceed 46ms in 'auto' mode
+    if (
+      !this.isSoftwareGl &&
+      !this.isTitleShowcase &&
+      this.qualityPreference === 'auto' &&
+      this.qualityConfig.tier !== 'low'
+    ) {
+      if (rawFrameMs > 46 && rawFrameMs < 400) {
+        this.slowFrameDurationMs += rawFrameMs;
+        if (this.slowFrameDurationMs >= 2600) {
+          const nextTier = stepDownQualityTier(this.qualityConfig.tier);
+          this.applyQualityConfig(resolveGraphicsConfig(this.deviceCaps, nextTier));
+        }
+      } else {
+        this.slowFrameDurationMs = Math.max(0, this.slowFrameDurationMs - rawFrameMs * 0.5);
+      }
+    }
 
     // 1. Title screen gentle live showcase orbit; Gameplay smooth camera damping & Arrow pan
     if (this.isTitleShowcase) {
@@ -1862,12 +2118,12 @@ export class TacticalScene3D {
           _v3B.set(px, 0, pz);
           this.camera.position.add(_v3B);
           this.controls.target.add(_v3B);
-          this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -5, 5);
-          this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -4, 4);
+          this.clampCameraTarget();
         }
       }
 
       this.controls.update();
+      this.clampCameraTarget();
     }
 
     // 2. Smooth Firefighter Kinematics (exponential walk + gentle breathing + selection pulse)
@@ -2036,6 +2292,7 @@ export class TacticalScene3D {
 
   public dispose(): void {
     this.disposed = true;
+    this.clearLongPressTimer();
     window.cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
@@ -2044,6 +2301,7 @@ export class TacticalScene3D {
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerCancel);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);

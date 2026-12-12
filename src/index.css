@@ -5,22 +5,60 @@
     --font-display: 'Barlow Condensed', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
   }
 
   html,
   body,
   #root {
     height: 100%;
+    height: 100dvh;
     width: 100%;
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     background-color: #0e1319;
     color: #eef2f6;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
     user-select: none;
   }
+}
+
+.safe-pt {
+  padding-top: max(0.375rem, var(--safe-top));
+}
+
+.safe-pb {
+  padding-bottom: max(0.375rem, var(--safe-bottom));
+}
+
+.safe-px {
+  padding-left: max(0.5rem, var(--safe-left));
+  padding-right: max(0.5rem, var(--safe-right));
+}
+
+.safe-inset-bottom {
+  padding-bottom: var(--safe-bottom);
+}
+
+.safe-inset-x {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.touch-scroll-x {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.touch-scroll-x::-webkit-scrollbar {
+  display: none;
 }
 
 .font-display {

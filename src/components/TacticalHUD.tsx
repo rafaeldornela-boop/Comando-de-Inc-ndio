@@ -24,6 +24,7 @@ import {
   Scan,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Truck,
   Unlink2,
@@ -36,6 +37,11 @@ import {
   X,
   ZapOff,
 } from 'lucide-react';
+import {
+  GRAPHICS_QUALITY_PRESETS,
+  GraphicsQualityPreference,
+  GraphicsQualityTier,
+} from '../scene3d/graphicsQuality';
 import { getSelectedFirefighter } from '../game/actions';
 import {
   ActionAvailability,
@@ -215,6 +221,9 @@ export const TacticalTopBar: React.FC<{
   isTurnAnimating: boolean;
   showLogDrawer: boolean;
   tutorialActive: boolean;
+  qualityPreference: GraphicsQualityPreference;
+  activeQualityTier: GraphicsQualityTier;
+  onChangeQualityPreference: (pref: GraphicsQualityPreference) => void;
   onCallReinforcement: () => void;
   onTogglePositionTruck: () => void;
   onOpenTrainingCenter: () => void;
@@ -230,6 +239,9 @@ export const TacticalTopBar: React.FC<{
   isTurnAnimating,
   showLogDrawer,
   tutorialActive,
+  qualityPreference,
+  activeQualityTier,
+  onChangeQualityPreference,
   onCallReinforcement,
   onTogglePositionTruck,
   onOpenTrainingCenter,
@@ -240,6 +252,8 @@ export const TacticalTopBar: React.FC<{
   onOpenCommandCenter,
   onInspectCurrentTile,
 }) => {
+  const [utilityMenuOpen, setUtilityMenuOpen] = useState(false);
+
   const victimStats = getVictimStats(state);
   const activeFires = countActiveFires(state);
   const activeEmbers = countActiveEmbers(state);
@@ -269,8 +283,15 @@ export const TacticalTopBar: React.FC<{
           ? { label: 'Em contenção', cls: 'text-sky-300' }
           : { label: 'Ativa', cls: 'text-amber-300' };
 
+  const qualityOptions: Array<{ id: GraphicsQualityPreference; label: string }> = [
+    { id: 'auto', label: 'Auto' },
+    { id: 'low', label: 'Baixa' },
+    { id: 'medium', label: 'Média' },
+    { id: 'high', label: 'Alta' },
+  ];
+
   return (
-    <header className="shrink-0 z-20 flex items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#0F151E]/98 border-b border-slate-800/90">
+    <header className="relative shrink-0 z-30 flex items-center justify-between gap-1.5 sm:gap-2 safe-pt pb-1.5 sm:py-2 safe-px sm:px-4 bg-[#0F151E]/98 border-b border-slate-800/90">
       {/* Zone 1: Occurrence Identity, Turn & Situation */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
         <span className="hidden md:inline font-display text-base lg:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap truncate">
@@ -279,7 +300,7 @@ export const TacticalTopBar: React.FC<{
         <span aria-hidden="true" className="text-slate-700 hidden md:inline">·</span>
         <span
           data-testid="turn-counter"
-          className="font-mono-tabular text-xs sm:text-sm font-semibold text-amber-400 whitespace-nowrap"
+          className="font-mono-tabular text-xs sm:text-sm font-bold text-amber-400 whitespace-nowrap"
         >
           T{String(state.turn).padStart(2, '0')}
         </span>
@@ -290,14 +311,14 @@ export const TacticalTopBar: React.FC<{
         </span>
       </div>
 
-      {/* Zone 2: Essential Operational Readouts (Icon + Label + Tabular Value — never color alone) */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs sm:text-[13px] overflow-x-auto tactical-scroll shrink-0">
+      {/* Zone 2: Essential Operational Readouts (Icon + Label + Tabular Value — zero overflow on 360px) */}
+      <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs sm:text-[13px] min-w-0 shrink">
         <div
           className="flex items-center gap-1 whitespace-nowrap"
           title={`Vítimas evacuadas para Zona Segura: ${victimStats.rescued} de ${victimStats.total}`}
         >
           <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
-          <span className="text-slate-400 hidden sm:inline">Vítimas</span>
+          <span className="text-slate-400 hidden lg:inline">Vítimas</span>
           <span
             data-testid="victims-counter"
             className={`font-mono-tabular font-bold ${
@@ -318,7 +339,7 @@ export const TacticalTopBar: React.FC<{
             className={`w-3.5 h-3.5 shrink-0 ${activeFires === 0 ? 'text-emerald-400' : 'text-orange-400'}`}
             aria-hidden="true"
           />
-          <span className="text-slate-400 hidden sm:inline">Focos</span>
+          <span className="text-slate-400 hidden lg:inline">Focos</span>
           <span
             data-testid="fires-counter"
             className={`font-mono-tabular font-bold ${activeFires === 0 ? 'text-emerald-400' : 'text-[#F87171]'}`}
@@ -330,9 +351,9 @@ export const TacticalTopBar: React.FC<{
 
         {activeGas > 0 && (
           <>
-            <span aria-hidden="true" className="text-slate-700 hidden sm:inline">·</span>
+            <span aria-hidden="true" className="text-slate-700 hidden md:inline">·</span>
             <div
-              className="hidden sm:flex items-center gap-1 whitespace-nowrap"
+              className="hidden md:flex items-center gap-1 whitespace-nowrap"
               title="Risco ativo de vazamento de gás ou combustível"
             >
               <AlertTriangle className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
@@ -390,7 +411,7 @@ export const TacticalTopBar: React.FC<{
             }`}
             aria-hidden="true"
           />
-          <span className="text-slate-400 hidden md:inline">ABT</span>
+          <span className="text-slate-400 hidden lg:inline">ABT</span>
           <span
             data-testid="water-counter"
             className={`font-mono-tabular font-bold ${
@@ -423,8 +444,9 @@ export const TacticalTopBar: React.FC<{
         )}
       </div>
 
-      {/* Zone 3: Tactical Controls & Manual */}
-      <div className="flex items-center gap-1 shrink-0">
+      {/* Zone 3: Tactical Controls (Compact 44px trio on mobile <md, full bar on tablet/desktop md:) */}
+      <div className="flex items-center gap-1.5 sm:gap-1 shrink-0">
+        {/* Desktop & Tablet direct controls */}
         <button
           type="button"
           tabIndex={-1}
@@ -435,7 +457,7 @@ export const TacticalTopBar: React.FC<{
             onTogglePositionTruck();
           }}
           title="Posicionar Viatura ABT-04 na via [K] (0 PA)"
-          className={`h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`hidden md:flex h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
             state.activeMode === 'truck_pos'
               ? 'bg-amber-500/25 border-amber-400 text-amber-200'
               : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
@@ -466,7 +488,7 @@ export const TacticalTopBar: React.FC<{
                 ? `Reforço de Bombeiros a caminho — chegada em ${bombeirosSup?.etaTurnsRemaining ?? 1} turno(s)`
                 : 'Solicitar 5º bombeiro de reforço (Sd. Lucas Nogueira) via rádio'
             }
-            className={`flex h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`hidden md:flex h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap ${
               reinforcementEnRoute
                 ? 'bg-amber-500/15 border-amber-400/70 text-amber-200 cursor-pointer'
                 : canCallReinforcement
@@ -483,26 +505,39 @@ export const TacticalTopBar: React.FC<{
           </button>
         )}
 
+        {/* Command Center Primary Toggle (Always visible — 44x44px on mobile) */}
         <button
           type="button"
           tabIndex={-1}
           data-testid="topbar-command-btn"
           onClick={(e) => {
             e.currentTarget.blur();
+            setUtilityMenuOpen(false);
             onOpenCommandCenter();
           }}
           aria-label="Abrir Central de Comando e Ordens"
           title="Central de Comando: Guarnição, Prioridades, Ordens e Histórico"
-          className={`flex h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`relative flex h-11 min-w-[44px] md:h-9 md:min-w-[36px] px-2.5 md:px-2 rounded-md border text-xs font-semibold items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer active:scale-95 ${
             showLogDrawer
               ? 'bg-sky-500/25 border-sky-400 text-sky-100'
-              : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
+              : unreadRadioCount > 0 || enRouteSupportCount > 0
+                ? 'bg-[#172334] border-amber-400/70 text-amber-100 md:bg-[#17202C] md:border-slate-700/80 md:text-slate-300'
+                : 'bg-[#17202C] border-slate-700/80 text-slate-200 hover:text-white hover:border-slate-500'
           }`}
         >
-          <Shield className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+          <Shield className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0 text-sky-400" />
           <span className="hidden lg:inline">Comando</span>
+          {unreadRadioCount > 0 && (
+            <span
+              data-testid="mobile-command-unread-badge"
+              className="md:hidden font-mono-tabular text-[10px] font-bold text-amber-300"
+            >
+              {unreadRadioCount}
+            </span>
+          )}
         </button>
 
+        {/* Desktop & Tablet Radio / Training / Inspect / Mute / Restart */}
         <button
           type="button"
           tabIndex={-1}
@@ -513,7 +548,7 @@ export const TacticalTopBar: React.FC<{
           }}
           aria-label="Abrir Rádio, Reconhecimento e Apoios"
           title="Rádio Operacional, Reconhecimento e Apoios Externos [L]"
-          className={`flex h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`hidden md:flex h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
             showLogDrawer
               ? 'bg-sky-500/25 border-sky-400 text-sky-100'
               : unreadRadioCount > 0 || enRouteSupportCount > 0
@@ -543,7 +578,7 @@ export const TacticalTopBar: React.FC<{
           }}
           aria-label="Abrir Central de Treinamento"
           title="Central de Treinamento e Manual Operacional"
-          className={`h-8 sm:h-9 px-2 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`hidden lg:flex h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
             tutorialActive
               ? 'bg-sky-500/20 border-sky-400/75 text-sky-200 hover:bg-sky-500/30'
               : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
@@ -562,13 +597,35 @@ export const TacticalTopBar: React.FC<{
           }}
           aria-label="Inspecionar setor do bombeiro"
           title="Inspecionar setor atual"
-          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+          className={`hidden lg:flex w-9 h-9 rounded-md border items-center justify-center transition-colors cursor-pointer ${
             state.inspectedTile
               ? 'bg-slate-700/80 border-slate-400 text-slate-100'
               : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
           }`}
         >
           <Info className="w-4 h-4" />
+        </button>
+
+        {/* Utility / Graphics Popover Trigger (Mobile "⋯" menu & Desktop quality/options menu) */}
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="mobile-topbar-menu-btn"
+          aria-expanded={utilityMenuOpen}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setUtilityMenuOpen((v) => !v);
+          }}
+          aria-label="Mais opções operacionais e qualidade gráfica"
+          title={`Opções e Qualidade Gráfica (${GRAPHICS_QUALITY_PRESETS[activeQualityTier].label})`}
+          className={`w-11 h-11 md:w-9 md:h-9 rounded-md border flex items-center justify-center transition-colors cursor-pointer active:scale-95 ${
+            utilityMenuOpen
+              ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+              : 'bg-[#17202C] border-slate-700/80 text-slate-200 hover:text-white hover:border-slate-500'
+          }`}
+        >
+          <MoreHorizontal className="w-5 h-5 md:hidden" />
+          <SlidersHorizontal className="w-4 h-4 hidden md:block" />
         </button>
 
         <button
@@ -580,7 +637,7 @@ export const TacticalTopBar: React.FC<{
           }}
           aria-label={muted ? 'Ativar som' : 'Silenciar som'}
           title="Som [M]"
-          className="hidden md:flex w-9 h-9 rounded-md bg-[#17202C] border border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500 items-center justify-center transition-colors cursor-pointer"
+          className="hidden lg:flex w-9 h-9 rounded-md bg-[#17202C] border border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500 items-center justify-center transition-colors cursor-pointer"
         >
           {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
         </button>
@@ -590,11 +647,12 @@ export const TacticalTopBar: React.FC<{
           tabIndex={-1}
           onClick={(e) => {
             e.currentTarget.blur();
+            setUtilityMenuOpen(false);
             onTogglePause();
           }}
           aria-label="Pausar jogo"
           title="Pausar [P]"
-          className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#17202C] border border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500 flex items-center justify-center transition-colors cursor-pointer"
+          className="w-11 h-11 md:w-9 md:h-9 rounded-md bg-[#17202C] border border-slate-700/80 text-slate-200 hover:text-white hover:border-slate-500 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
         >
           <Pause className="w-4 h-4" />
         </button>
@@ -613,6 +671,178 @@ export const TacticalTopBar: React.FC<{
           <RotateCcw className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Tactical Overflow & Graphics Quality Menu Popover */}
+      {utilityMenuOpen && (
+        <div
+          data-testid="topbar-utility-menu"
+          className="absolute right-2 sm:right-4 top-full mt-1.5 z-50 w-[min(310px,calc(100vw-16px))] rounded-xl border border-slate-700/90 bg-[#101721]/98 p-3 shadow-2xl space-y-2.5 animate-panel-in"
+          style={{ marginRight: 'var(--safe-right)' }}
+        >
+          {/* Occurrence Status Summary (crucial on narrow phones where title/structure are compact) */}
+          <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
+            <div className="min-w-0">
+              <div className="font-display text-sm font-bold text-slate-100 truncate">
+                {state.mission.title}
+              </div>
+              <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 flex-wrap">
+                <span className={situationStatus.cls}>{situationStatus.label}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono-tabular">Estrutura {integrityPct}%</span>
+                {activeGas > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-tabular text-emerald-300">
+                      {state.mission.scenarioType === 'posto' ? 'Comb.' : 'Gás'} {activeGas}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUtilityMenuOpen(false)}
+              aria-label="Fechar menu operacional"
+              className="w-9 h-9 rounded-md hover:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Mobile & Compact Tablet Quick Actions Grid (hidden on lg: where all buttons are directly in the bar) */}
+          <div className="lg:hidden grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={isTurnAnimating}
+              onClick={() => {
+                setUtilityMenuOpen(false);
+                onTogglePositionTruck();
+              }}
+              className={`min-h-[44px] px-2.5 py-2 rounded-md border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                state.activeMode === 'truck_pos'
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                  : 'bg-[#17202C] border-slate-700/80 text-slate-200'
+              }`}
+            >
+              <Truck className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="truncate">Mover ABT</span>
+            </button>
+
+            {!reinforcementOnScene && (
+              <button
+                type="button"
+                disabled={isTurnAnimating}
+                onClick={() => {
+                  setUtilityMenuOpen(false);
+                  onCallReinforcement();
+                }}
+                className="min-h-[44px] px-2.5 py-2 rounded-md border border-sky-400/75 bg-sky-500/15 text-sky-100 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {reinforcementEnRoute
+                    ? `Reforço (${bombeirosSup?.etaTurnsRemaining ?? 1}T)`
+                    : 'Reforço'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setUtilityMenuOpen(false);
+                onToggleLogDrawer();
+              }}
+              className="min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Radio className="w-4 h-4 text-amber-300 shrink-0" />
+              <span className="truncate">
+                Rádio{unreadRadioCount > 0 ? ` (${unreadRadioCount})` : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setUtilityMenuOpen(false);
+                onInspectCurrentTile();
+              }}
+              className="min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Info className="w-4 h-4 text-sky-300 shrink-0" />
+              <span className="truncate">Inspecionar</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setUtilityMenuOpen(false);
+                onOpenTrainingCenter();
+              }}
+              className="min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <GraduationCap className="w-4 h-4 text-sky-300 shrink-0" />
+              <span className="truncate">Manual</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleMute()}
+              className="min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              {muted ? (
+                <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span className="truncate">{muted ? 'Som Off' : 'Som On'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setUtilityMenuOpen(false);
+                onRestart();
+              }}
+              className="col-span-2 min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Reiniciar Ocorrência</span>
+            </button>
+          </div>
+
+          {/* Adaptive Graphics Quality Selector */}
+          <div className="pt-1 md:pt-0 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-200">Qualidade Gráfica 3D</span>
+              <span className="font-mono-tabular text-sky-300">
+                Ativa: {GRAPHICS_QUALITY_PRESETS[activeQualityTier].label}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1" role="group" aria-label="Qualidade gráfica 3D">
+              {qualityOptions.map((opt) => {
+                const selected = qualityPreference === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`quality-opt-${opt.id}`}
+                    aria-pressed={selected}
+                    onClick={() => onChangeQualityPreference(opt.id)}
+                    className={`min-h-[40px] md:min-h-[32px] px-1.5 rounded border text-xs md:text-[11px] font-semibold transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                        : 'bg-[#17202C] border-slate-700/80 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };
@@ -698,10 +928,14 @@ export const TacticalOverlays: React.FC<{
     : [];
 
   return (
-    <div className="absolute inset-0 z-10 pointer-events-none p-2.5 sm:p-4 flex flex-col justify-between">
-      <div className="flex items-start justify-between gap-2 sm:gap-3">
-        {/* Left Stack: Progressive Tutorial + Turn / Field Alerts */}
-        <div className="flex flex-col gap-2 max-w-[calc(100vw-20px)] sm:max-w-sm pointer-events-auto mt-10 sm:mt-11">
+    <div className="absolute inset-0 z-10 pointer-events-none p-2 sm:p-4 safe-inset-x flex flex-col justify-between">
+      <div className="flex items-start justify-between gap-2 sm:gap-3 flex-1 min-h-0">
+        {/* Left Stack: Progressive Tutorial + Turn / Field Alerts (clears 44px camera bar above) */}
+        <div
+          className={`flex flex-col gap-2 max-w-[calc(100vw-16px)] sm:max-w-sm pointer-events-auto mt-12 md:mt-11 ${
+            showLogDrawer ? 'hidden md:flex' : 'flex'
+          }`}
+        >
           {tutorialGuidance && (
             <TutorialOverlay
               progress={tutorialProgress}
@@ -714,7 +948,7 @@ export const TacticalOverlays: React.FC<{
           )}
 
           {isTurnAnimating && (
-            <div className="bg-[#111822]/96 border border-amber-500/75 rounded-md px-3.5 py-2 text-xs sm:text-sm font-semibold text-amber-200 shadow-lg flex items-center gap-2 animate-panel-in">
+            <div className="bg-[#111822]/96 border border-amber-500/75 rounded-md px-3 py-2 text-xs sm:text-sm font-semibold text-amber-200 shadow-lg flex items-center gap-2 animate-panel-in">
               <Flame className="w-4 h-4 text-amber-400 shrink-0" />
               <span>Evolução ambiental em andamento...</span>
             </div>
@@ -736,22 +970,30 @@ export const TacticalOverlays: React.FC<{
                 type="button"
                 onClick={onDismissFieldAlert}
                 aria-label="Dispensar alerta de campo"
-                className="w-6 h-6 rounded hover:bg-amber-900/50 flex items-center justify-center text-amber-300 hover:text-white cursor-pointer shrink-0"
+                className="w-10 h-10 md:w-7 md:h-7 -mr-1 -mt-1 rounded-md hover:bg-amber-900/50 flex items-center justify-center text-amber-300 hover:text-white cursor-pointer shrink-0"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
               </button>
             </div>
           )}
         </div>
 
-        {/* Right Stack: Contextual Side Inspector & Tactical Log */}
+        {/* Right Stack (Tablet/Desktop) or Bottom Docked Sheet (Mobile <md): Contextual Inspector & Command Center */}
         {(inspectedTileObj || showLogDrawer) && (
-          <div className="absolute inset-x-2.5 top-2.5 sm:static sm:inset-auto sm:ml-auto z-30 flex flex-col gap-2 w-auto sm:w-[330px] pointer-events-auto max-h-[calc(100vh-190px)] sm:max-h-[calc(100vh-220px)] overflow-y-auto tactical-scroll">
+          <div
+            className={`${
+              showLogDrawer
+                ? 'absolute inset-x-0 bottom-0 md:static md:inset-auto md:ml-auto z-30 w-full md:w-[345px] lg:w-[368px]'
+                : 'absolute inset-x-2 bottom-2 md:static md:inset-auto md:ml-auto z-20 w-auto md:w-[345px] lg:w-[368px]'
+            } flex flex-col gap-2 pointer-events-auto md:max-h-[calc(100dvh-215px)] md:overflow-y-auto tactical-scroll`}
+          >
           {inspectedTileObj && (
             <aside
               aria-label="Detalhes do local selecionado"
               data-testid="contextual-inspector-panel"
-              className="bg-[#111822]/96 border border-slate-700/90 rounded-lg p-3.5 text-xs text-slate-200 shadow-2xl animate-panel-in"
+              className={`${
+                showLogDrawer ? 'hidden md:block' : 'block'
+              } bg-[#111822]/96 border border-slate-700/90 rounded-xl md:rounded-lg p-3 sm:p-3.5 text-xs text-slate-200 shadow-2xl max-h-[42dvh] md:max-h-none overflow-y-auto tactical-scroll animate-panel-in`}
             >
               <div className="flex items-start justify-between gap-2 mb-2">
                 <div className="min-w-0">
@@ -782,9 +1024,9 @@ export const TacticalOverlays: React.FC<{
                   type="button"
                   onClick={onCloseInspector}
                   aria-label="Fechar inspeção"
-                  className="w-7 h-7 rounded hover:bg-slate-800 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer shrink-0"
+                  className="w-11 h-11 md:w-8 md:h-8 -mr-1 -mt-1 rounded-md hover:bg-slate-800 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer shrink-0"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 </button>
               </div>
 
@@ -869,18 +1111,18 @@ export const TacticalOverlays: React.FC<{
                         <button
                           type="button"
                           onClick={() => onSelectMode('isolate')}
-                          className="px-2.5 py-1.5 rounded border border-emerald-500/70 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer"
+                          className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-emerald-500/70 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                         >
-                          Isolar risco [J] · 1 PA
+                          Isolar risco <span className="hidden md:inline">[J]</span> · 1 PA
                         </button>
                       )}
                       {inspectedTileObj.rubble && (
                         <button
                           type="button"
                           onClick={() => onSelectMode('breach')}
-                          className="px-2.5 py-1.5 rounded border border-orange-500/70 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 text-[11px] font-semibold cursor-pointer"
+                          className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-orange-500/70 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                         >
-                          Remover escombros [B]
+                          Remover escombros <span className="hidden md:inline">[B]</span>
                         </button>
                       )}
                     </div>
@@ -925,9 +1167,9 @@ export const TacticalOverlays: React.FC<{
                       <button
                         type="button"
                         onClick={() => onSelectMode('inspect')}
-                        className="px-2.5 py-1.5 rounded border border-amber-400/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 text-[11px] font-semibold cursor-pointer"
+                        className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-amber-400/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                       >
-                        Buscar [I] · 1 PA
+                        Buscar <span className="hidden md:inline">[I]</span> · 1 PA
                       </button>
                     </div>
                   ) : inspectedPoi.kind === 'false_alarm' ? (
@@ -980,25 +1222,25 @@ export const TacticalOverlays: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => onSelectMode('breach')}
-                                className="px-2.5 py-1.5 rounded border border-orange-500/70 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 text-[11px] font-semibold cursor-pointer"
+                                className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-orange-500/70 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                               >
-                                Desencarcerar [B]
+                                Desencarcerar <span className="hidden md:inline">[B]</span>
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => onSelectMode('first_aid')}
-                              className="px-2.5 py-1.5 rounded border border-emerald-500/70 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer"
+                              className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-emerald-500/70 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                             >
-                              {inspectedPoi.triageEvaluated ? 'APH [F]' : 'Triagem / APH [F]'}
+                              {inspectedPoi.triageEvaluated ? 'APH' : 'Triagem / APH'} <span className="hidden md:inline">[F]</span>
                             </button>
                             {mobilityMode !== 'trapped' && (
                               <button
                                 type="button"
                                 onClick={() => onSelectMode('carry')}
-                                className="px-2.5 py-1.5 rounded border border-amber-500/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 text-[11px] font-semibold cursor-pointer"
+                                className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-amber-500/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                               >
-                                {mobilityMode === 'must_carry' ? 'Carregar [C]' : 'Conduzir [C]'}
+                                {mobilityMode === 'must_carry' ? 'Carregar' : 'Conduzir'} <span className="hidden md:inline">[C]</span>
                               </button>
                             )}
                           </div>
@@ -1039,9 +1281,9 @@ export const TacticalOverlays: React.FC<{
                     <button
                       type="button"
                       onClick={() => onSelectMode('hose_line')}
-                      className="px-2.5 py-1.5 rounded border border-cyan-400/75 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-[11px] font-semibold cursor-pointer"
+                      className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-cyan-400/75 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                     >
-                      {inspectedHydrant.connected ? 'Acoplar mangueira [H]' : 'Conectar hidrante [H]'}
+                      {inspectedHydrant.connected ? 'Acoplar mangueira' : 'Conectar hidrante'} <span className="hidden md:inline">[H]</span>
                     </button>
                     {inspectedHydrant.connected &&
                       canHydrantSupplyTruck(state, inspectedHydrant) &&
@@ -1050,7 +1292,7 @@ export const TacticalOverlays: React.FC<{
                         <button
                           type="button"
                           onClick={onRefillTruck}
-                          className="px-2.5 py-1.5 rounded border border-emerald-400/75 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer"
+                          className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-emerald-400/75 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                         >
                           Abastecer ABT · 1 PA
                         </button>
@@ -1080,17 +1322,17 @@ export const TacticalOverlays: React.FC<{
                     <button
                       type="button"
                       onClick={() => onSelectMode('hose_line')}
-                      className="px-2.5 py-1.5 rounded border border-cyan-400/75 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-[11px] font-semibold cursor-pointer"
+                      className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-cyan-400/75 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                     >
-                      Estender linha [H]
+                      Estender linha <span className="hidden md:inline">[H]</span>
                     </button>
                     {selectedFf && isResupplyTile(state, selectedFf.pos) && (
                       <button
                         type="button"
                         onClick={onResupply}
-                        className="px-2.5 py-1.5 rounded border border-emerald-400/75 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer"
+                        className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-emerald-400/75 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
                       >
-                        Reabastecer [U]
+                        Reabastecer <span className="hidden md:inline">[U]</span>
                       </button>
                     )}
                   </div>
@@ -1265,6 +1507,7 @@ export const TacticalBottomDock: React.FC<{
   const [showAllActions, setShowAllActions] = useState(false);
   const [hoveredAction, setHoveredAction] = useState<ActionAvailability | null>(null);
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const [mobileDockCollapsed, setMobileDockCollapsed] = useState(false);
 
   const selectedFf = getSelectedFirefighter(state) ?? state.firefighters[0];
   const totalRemainingAp = state.firefighters.reduce(
@@ -1400,7 +1643,7 @@ export const TacticalBottomDock: React.FC<{
             ? `${btn.label} — Indisponível: ${btn.disabledReason}`
             : `${btn.label} [${btn.keyHint}] (${btn.costLabel}) — ${btn.shortDescription}`
         }
-        className={`flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border min-h-[44px] whitespace-nowrap shrink-0 transition-colors ${
+        className={`flex flex-col items-start justify-center px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md border min-h-[48px] md:min-h-[44px] whitespace-nowrap shrink-0 transition-colors active:scale-[0.98] ${
           isTutorialHighlighted ? 'tutorial-highlight-ring' : ''
         } ${
           btn.disabled || isTurnAnimating
@@ -1411,14 +1654,15 @@ export const TacticalBottomDock: React.FC<{
         }`}
       >
         <span className="flex items-center gap-1.5 text-xs font-semibold leading-none">
-          {renderActionIcon(btn.mode)}
+          {renderActionIcon(btn.mode, 'w-4 h-4 md:w-3.5 md:h-3.5 shrink-0')}
           <span>{btn.label}</span>
           {!btn.disabled && btn.validTargetCount > 0 && btn.mode !== 'move' && (
             <span className="font-mono-tabular text-[10px] text-sky-300">({btn.validTargetCount})</span>
           )}
         </span>
-        <span className="font-mono-tabular text-[10px] opacity-80 mt-1 leading-none">
-          [{btn.keyHint}] · {btn.costLabel}
+        <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
+          <span className="hidden md:inline">[{btn.keyHint}] · </span>
+          {btn.costLabel}
           {!btn.disabled && active ? ` → ${apAfter}` : ''}
         </span>
       </button>
@@ -1429,50 +1673,331 @@ export const TacticalBottomDock: React.FC<{
   const visibleEquipment = selectedFf.equipment.filter((e) => e.kind !== 'scba');
   const squadHighlighted = tutorialGuidance?.highlightTarget === 'squad';
   const endTurnHighlighted = tutorialGuidance?.highlightTarget === 'end-turn-btn';
+  const selectedFirstName = selectedFf.name.split(' ')[1] ?? selectedFf.name;
 
   return (
-    <div className="shrink-0 z-20 bg-[#0F151E] border-t border-slate-800/90 relative">
-      {/* Expandable Secondary Actions Tray ("Mais ações") */}
-      {showAllActions && secondaryActions.length > 0 && (
-        <div
-          data-testid="secondary-actions-tray"
-          className="px-3 sm:px-5 py-2 bg-[#131B26] border-b border-slate-800 flex items-center gap-1.5 overflow-x-auto tactical-scroll animate-panel-in"
-        >
-          <span className="text-[11px] font-semibold text-slate-400 whitespace-nowrap mr-1">
-            Outras ações:
-          </span>
-          {secondaryActions.map(renderActionButton)}
+    <div
+      data-testid="tactical-bottom-dock"
+      data-mobile-collapsed={mobileDockCollapsed ? 'true' : 'false'}
+      className="shrink-0 z-20 bg-[#0F151E] border-t border-slate-800/90 relative safe-pb safe-inset-x"
+    >
+      {/* Mobile Ultra-Compact Collapsed Bar (gives ~86% of screen height to the 3D battlefield!) */}
+      {mobileDockCollapsed && (
+        <div className="md:hidden px-2.5 py-1.5 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            data-testid="expand-mobile-dock-btn"
+            onClick={() => setMobileDockCollapsed(false)}
+            className="flex-1 min-w-0 min-h-[44px] px-2.5 rounded-lg bg-[#16202E] border border-slate-700/85 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99]"
+            aria-label="Expandir controles da guarnição e ações"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                style={{ backgroundColor: selectedFf.accentColor }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-100 truncate leading-tight">
+                  {selectedFirstName} · {selectedFf.ap}/{selectedFf.maxAp} PA
+                </div>
+                <div className="text-[10px] text-sky-300 truncate leading-tight">
+                  {activeActionInfo?.label ?? 'Mover'} · Toque para abrir controles
+                </div>
+              </div>
+            </div>
+            <ChevronUp className="w-4 h-4 text-slate-300 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-collapsed-end-turn-btn"
+            disabled={isTurnAnimating}
+            onClick={onEndTurn}
+            className={`min-h-[44px] px-3.5 rounded-lg font-display text-sm font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 shrink-0 active:scale-95 ${
+              endTurnHighlighted ? 'tutorial-highlight-ring' : ''
+            } ${
+              isTurnAnimating
+                ? 'bg-slate-700 text-slate-400 cursor-wait'
+                : totalRemainingAp === 0
+                  ? 'bg-[#E5482E] text-white'
+                  : 'bg-amber-600 text-slate-950'
+            }`}
+          >
+            <span>{isTurnAnimating ? '...' : 'Turno'}</span>
+            {!isTurnAnimating && (
+              <span className="font-mono-tabular text-[11px] opacity-90">({totalRemainingAp})</span>
+            )}
+          </button>
         </div>
       )}
 
-      {/* Mobile Collapsible Firefighter Equipment & Vitals Drawer */}
-      {mobileDetailsOpen && (
-        <div className="md:hidden px-3 py-2 bg-[#131B26] border-b border-slate-800 space-y-2 text-xs animate-panel-in">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <strong className="text-slate-100">{selectedFf.name}</strong>
-              <span className="text-sky-300"> · {selectedFf.specialtyLabel}</span>
-            </div>
-            <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${FF_COND_BADGE_CLASS[cond]}`}>
-              {FF_CONDITION_LABEL[cond]}
+      {/* Full Responsive Dock (Always visible on md:, toggleable on mobile <md) */}
+      <div className={mobileDockCollapsed ? 'hidden md:block' : 'block'}>
+        {/* Expandable Secondary Actions Tray ("Mais ações") */}
+        {showAllActions && secondaryActions.length > 0 && (
+          <div
+            data-testid="secondary-actions-tray"
+            className="px-2.5 sm:px-5 py-2 bg-[#131B26] border-b border-slate-800 flex items-center gap-2 overflow-x-auto touch-scroll-x tactical-scroll animate-panel-in"
+          >
+            <span className="text-[11px] font-semibold text-slate-400 whitespace-nowrap mr-0.5">
+              Outras ações:
             </span>
+            {secondaryActions.map(renderActionButton)}
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
-            {visibleEquipment.map((eq) => (
-              <span key={eq.id} className="inline-flex items-center gap-1 text-slate-200">
-                {renderEquipmentIcon(eq)}
-                <span>
-                  {eq.shortName}
-                  {eq.charges !== undefined ? ` (${eq.charges})` : ''}
-                </span>
+        )}
+
+        {/* Mobile Collapsible Firefighter Equipment & Vitals Drawer */}
+        {mobileDetailsOpen && (
+          <div className="md:hidden px-2.5 py-2 bg-[#131B26] border-b border-slate-800 space-y-2 text-xs animate-panel-in">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 truncate">
+                <strong className="text-slate-100">{selectedFf.name}</strong>
+                <span className="text-sky-300"> · {selectedFf.specialtyLabel}</span>
+              </div>
+              <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold shrink-0 ${FF_COND_BADGE_CLASS[cond]}`}>
+                {FF_CONDITION_LABEL[cond]}
               </span>
-            ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+              {visibleEquipment.map((eq) => (
+                <span key={eq.id} className="inline-flex items-center gap-1 text-slate-200">
+                  {renderEquipmentIcon(eq)}
+                  <span>
+                    {eq.shortName}
+                    {eq.charges !== undefined ? ` (${eq.charges})` : ''}
+                  </span>
+                </span>
+              ))}
+              {(hasHose || activeHoseLine) && (
+                <span
+                  data-testid="mobile-selected-hose-status"
+                  className={`font-mono-tabular font-semibold ${
+                    activeHoseLine?.status === 'connected' ? 'text-cyan-300' : 'text-amber-300'
+                  }`}
+                >
+                  ·{' '}
+                  {activeHoseLine
+                    ? activeHoseLine.status === 'connected'
+                      ? `${hoseLineSourceShort} ${hoseLineLength}/${activeHoseLine.maxLength}`
+                      : activeHoseLine.status === 'no_water'
+                        ? 'Sem água'
+                        : 'Linha interrompida'
+                    : 'Sem linha'}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleSquad}
+                className={`min-h-[42px] px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+                  squadIsBravo
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                    : 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                }`}
+              >
+                Eq. {squadIsBravo ? 'BRAVO' : 'ALFA'}
+              </button>
+              {scba && (
+                <button
+                  type="button"
+                  onClick={onToggleScba}
+                  className={`min-h-[42px] px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+                    scba.active !== false
+                      ? scbaLevel === 'esgotado' || scbaLevel === 'critico'
+                        ? 'border-red-500/80 bg-red-500/15 text-red-300'
+                        : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-600 bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  EPR: {scba.active !== false ? SCBA_STATUS_LABEL[scbaLevel] : 'Desligado'}
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+        )}
+
+        {/* Row 1: Self-Teaching Situational Guidance + Firefighter Kit / Mobile Map-Focus Toggle */}
+        <div className="px-2.5 sm:px-5 py-1 md:py-1.5 border-b border-slate-800/80 flex items-center justify-between gap-1.5 sm:gap-2.5 text-xs">
+          {/* Left: Live Contextual Prompt OR Action Cost Preview / Feedback */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+            {hoveredAction ? (
+              <p data-testid="action-preview-bar" className="text-slate-200 truncate">
+                <strong className="text-sky-300">
+                  {hoveredAction.label} ({hoveredAction.costLabel})
+                </strong>
+                {' — '}
+                {hoveredAction.disabled && hoveredAction.disabledReason ? (
+                  <span className="text-amber-300">{hoveredAction.disabledReason}</span>
+                ) : (
+                  <span>
+                    {hoveredAction.shortDescription} (Restarão{' '}
+                    <span className="font-mono-tabular font-semibold text-amber-300">
+                      {Math.max(0, selectedFf.ap - hoveredAction.apCost)} PA
+                    </span>
+                    )
+                  </span>
+                )}
+              </p>
+            ) : topPrompt && (topPrompt.severity === 'critical' || topPrompt.severity === 'warning' || topPrompt.severity === 'action') ? (
+              <div
+                data-testid="situational-prompt-bar"
+                className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1"
+              >
+                {topPrompt.severity === 'critical' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                ) : topPrompt.severity === 'warning' ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                )}
+                <p className="truncate text-slate-200 text-[11px] sm:text-xs">
+                  <strong
+                    className={
+                      topPrompt.severity === 'critical'
+                        ? 'text-red-300'
+                        : topPrompt.severity === 'warning'
+                          ? 'text-amber-300'
+                          : 'text-sky-300'
+                    }
+                  >
+                    {topPrompt.title}:
+                  </strong>{' '}
+                  <span className="text-slate-300">{topPrompt.detail}</span>
+                </p>
+                {topPrompt.actionLabel && (
+                  <button
+                    type="button"
+                    data-testid="situational-quick-btn"
+                    onClick={() => handleQuickPromptAction(topPrompt)}
+                    className={`min-h-[34px] md:min-h-[26px] px-2.5 md:px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      topPrompt.severity === 'critical'
+                        ? 'border-red-400/80 bg-red-500/20 text-red-100 hover:bg-red-500/30'
+                        : topPrompt.severity === 'warning'
+                          ? 'border-amber-400/80 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+                          : 'border-sky-400/75 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30'
+                    }`}
+                  >
+                    {topPrompt.actionLabel}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p data-testid="feedback-banner" className="text-slate-300 text-[11px] sm:text-xs truncate">
+                {feedbackText}
+                {activeActionInfo && !activeActionInfo.disabled && activeActionInfo.mode !== 'move' && (
+                  <span className="hidden lg:inline text-slate-400 ml-2">
+                    · Custo: {activeActionInfo.costLabel}
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+
+          {/* Mobile Compact Controls: Firefighter Kit Toggle + Collapse Dock for Maximum Battlefield */}
+          <div className="md:hidden flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              data-testid="mobile-ff-details-btn"
+              onClick={() => setMobileDetailsOpen((v) => !v)}
+              aria-expanded={mobileDetailsOpen}
+              aria-label={`Ver equipamento e EPR de ${selectedFf.name}`}
+              className={`min-h-[40px] px-2.5 rounded-md border text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ${
+                mobileDetailsOpen
+                  ? 'border-sky-400/80 bg-sky-500/20 text-sky-100'
+                  : 'border-slate-700 bg-[#17202C] text-slate-200'
+              }`}
+            >
+              <span>Kit</span>
+              {mobileDetailsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-mobile-dock-btn"
+              onClick={() => {
+                setMobileDetailsOpen(false);
+                setShowAllActions(false);
+                setMobileDockCollapsed(true);
+              }}
+              aria-label="Recolher painel inferior para ampliar o mapa"
+              title="Ampliar mapa"
+              className="min-h-[40px] min-w-[44px] px-2 rounded-md border border-slate-700 bg-[#17202C] text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <ChevronDown className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Desktop: Selected Firefighter Identity, Equipment & EPR */}
+          <div className="hidden md:flex items-center gap-2 text-slate-400 whitespace-nowrap shrink-0">
+            <span>
+              <strong className="text-slate-100">{selectedFf.name}</strong>
+              <span className="text-sky-300/90"> · {selectedFf.specialtyLabel}</span>
+            </span>
+
+            <span
+              data-testid="selected-ff-condition"
+              className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${FF_COND_BADGE_CLASS[cond]}`}
+            >
+              {FF_CONDITION_LABEL[cond]}
+            </span>
+
+            {exposureText !== 'Sem exposição ativa' && (
+              <span className="hidden xl:inline text-[11px] text-amber-300">{exposureText}</span>
+            )}
+
+            {/* Compact Equipment Loadout */}
+            <div
+              data-testid="selected-ff-equipment"
+              className="hidden xl:flex items-center gap-2 pl-1.5 border-l border-slate-800 text-[11px] text-slate-300"
+            >
+              {visibleEquipment.slice(0, 3).map((eq) => (
+                <span
+                  key={eq.id}
+                  title={eq.name}
+                  className="inline-flex items-center gap-1"
+                >
+                  {renderEquipmentIcon(eq)}
+                  <span>
+                    {eq.shortName}
+                    {eq.charges !== undefined ? `(${eq.charges})` : ''}
+                  </span>
+                </span>
+              ))}
+            </div>
+
+            {(hasHose || activeHoseLine) && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  data-testid="selected-hose-status"
+                  className={`font-mono-tabular font-semibold ${
+                    activeHoseLine?.status === 'connected'
+                      ? activeHoseLine.sourceKind === 'hydrant'
+                        ? 'text-cyan-300'
+                        : 'text-amber-300'
+                      : activeHoseLine
+                        ? 'text-red-400'
+                        : 'text-amber-400/90'
+                  }`}
+                >
+                  {activeHoseLine
+                    ? activeHoseLine.status === 'connected'
+                      ? `${hoseLineSourceShort} ${hoseLineLength}/${activeHoseLine.maxLength} · ${hoseLineFlowCap}L/m`
+                      : activeHoseLine.status === 'no_water'
+                        ? 'Sem água'
+                        : 'Linha interrompida'
+                    : 'Sem linha [H]'}
+                </span>
+              </>
+            )}
+
+            <button
+              type="button"
+              data-testid="toggle-squad-btn"
               onClick={onToggleSquad}
-              className={`px-2.5 py-1.5 rounded border text-[11px] font-semibold cursor-pointer ${
+              title="Alternar agrupamento tático (0 PA)"
+              className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
                 squadIsBravo
                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                   : 'border-sky-500/60 bg-sky-500/15 text-sky-300'
@@ -1480,447 +2005,279 @@ export const TacticalBottomDock: React.FC<{
             >
               Eq. {squadIsBravo ? 'BRAVO' : 'ALFA'}
             </button>
+
             {scba && (
               <button
                 type="button"
+                data-testid="selected-scba-btn"
                 onClick={onToggleScba}
-                className={`px-2.5 py-1.5 rounded border text-[11px] font-medium cursor-pointer ${
+                title={`Proteção respiratória (EPR) — reserva ${SCBA_STATUS_LABEL[scbaLevel]}. Clique para alternar.`}
+                className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                  tutorialGuidance?.highlightTarget === 'selected-scba-btn'
+                    ? 'tutorial-highlight-ring'
+                    : ''
+                } ${
                   scba.active !== false
                     ? scbaLevel === 'esgotado' || scbaLevel === 'critico'
                       ? 'border-red-500/80 bg-red-500/15 text-red-300'
-                      : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                      : scbaLevel === 'atencao'
+                        ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
+                        : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
                     : 'border-slate-600 bg-slate-800 text-slate-400'
                 }`}
               >
-                EPR: {scba.active !== false ? SCBA_STATUS_LABEL[scbaLevel] : 'Desligado'}
+                EPR: {scba.active !== false ? SCBA_STATUS_LABEL[scbaLevel] : 'Off'}
               </button>
             )}
           </div>
         </div>
-      )}
 
-      {/* Row 1: Self-Teaching Situational Guidance + Selected Firefighter Identity & Equipment */}
-      <div className="px-2.5 sm:px-5 py-1.5 border-b border-slate-800/80 flex items-center justify-between gap-2.5 text-xs">
-        {/* Left: Live Contextual Prompt OR Action Cost Preview / Feedback */}
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          {hoveredAction ? (
-            <p data-testid="action-preview-bar" className="text-slate-200 truncate">
-              <strong className="text-sky-300">
-                {hoveredAction.label} ({hoveredAction.costLabel})
-              </strong>
-              {' — '}
-              {hoveredAction.disabled && hoveredAction.disabledReason ? (
-                <span className="text-amber-300">{hoveredAction.disabledReason}</span>
-              ) : (
-                <span>
-                  {hoveredAction.shortDescription} (Restarão{' '}
-                  <span className="font-mono-tabular font-semibold text-amber-300">
-                    {Math.max(0, selectedFf.ap - hoveredAction.apCost)} PA
-                  </span>
-                  )
-                </span>
-              )}
-            </p>
-          ) : topPrompt && (topPrompt.severity === 'critical' || topPrompt.severity === 'warning' || topPrompt.severity === 'action') ? (
-            <div
-              data-testid="situational-prompt-bar"
-              className="flex items-center gap-2 min-w-0 flex-1"
-            >
-              {topPrompt.severity === 'critical' ? (
-                <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-              ) : topPrompt.severity === 'warning' ? (
-                <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              )}
-              <p className="truncate text-slate-200">
-                <strong
-                  className={
-                    topPrompt.severity === 'critical'
-                      ? 'text-red-300'
-                      : topPrompt.severity === 'warning'
-                        ? 'text-amber-300'
-                        : 'text-sky-300'
-                  }
-                >
-                  {topPrompt.title}:
-                </strong>{' '}
-                <span className="text-slate-300">{topPrompt.detail}</span>
-              </p>
-              {topPrompt.actionLabel && (
+        {/* Row 2: Squad Selector | Contextual Action Bar + Pinned Thumb End Turn */}
+        <div className="px-2 sm:px-5 py-1.5 md:py-2 flex flex-col xl:flex-row xl:items-center gap-1.5 sm:gap-2">
+          {/* Squad Roster Strip (Touch-safe horizontal grid/scroll on narrow phones) */}
+          <div
+            className={`shrink-0 rounded-md ${
+              squadHighlighted ? 'tutorial-highlight-ring p-0.5' : ''
+            } ${
+              unitCount >= 5
+                ? 'flex overflow-x-auto touch-scroll-x gap-1.5 md:grid md:grid-cols-5 xl:w-[496px]'
+                : 'grid grid-cols-4 gap-1.5 xl:w-[416px]'
+            }`}
+            role="group"
+            aria-label="Guarnição de bombeiros"
+          >
+            {state.firefighters.map((ff) => {
+              const isSelected = ff.id === selectedFf.id;
+              const isDown = ff.status === 'incapacitated';
+              const firstName = ff.name.split(' ')[1] ?? ff.name;
+              const squadChar = ff.squad === 'bravo' ? 'B' : 'A';
+              const ffCond = ff.operationalCondition ?? computeFirefighterOperationalCondition(ff);
+              const turnBadge = getFirefighterTurnBadge(ff);
+              const scbaShortMap: Record<ReturnType<typeof getScbaStatusLevel>, string> = {
+                cheio: 'Cheio',
+                adequado: 'Adeq',
+                atencao: 'Baixo',
+                critico: 'Crít',
+                esgotado: 'Zero',
+              };
+              const scbaShort = scbaShortMap[getScbaStatusLevel(ff)];
+              return (
                 <button
+                  key={ff.id}
                   type="button"
-                  data-testid="situational-quick-btn"
-                  onClick={() => handleQuickPromptAction(topPrompt)}
-                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    topPrompt.severity === 'critical'
-                      ? 'border-red-400/80 bg-red-500/20 text-red-100 hover:bg-red-500/30'
-                      : topPrompt.severity === 'warning'
-                        ? 'border-amber-400/80 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
-                        : 'border-sky-400/75 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30'
+                  data-testid={`unit-${ff.id}`}
+                  onClick={() => onSelectFirefighter(ff.id)}
+                  aria-pressed={isSelected}
+                  aria-label={`Selecionar ${ff.name}, ${ff.ap} de ${ff.maxAp} pontos de ação, condição ${FF_CONDITION_LABEL[ffCond]}`}
+                  className={`text-left px-1.5 sm:px-2 py-1.5 rounded-lg md:rounded-md border transition-colors cursor-pointer min-h-[46px] md:min-h-[44px] ${
+                    unitCount >= 5 ? 'min-w-[78px] md:min-w-0 shrink-0' : 'min-w-0'
+                  } overflow-hidden active:scale-[0.98] ${
+                    isSelected
+                      ? 'bg-[#1C2838] border-sky-300/90 text-white'
+                      : isDown
+                        ? 'bg-red-950/50 border-red-700/70 text-red-200'
+                        : turnBadge.kind === 'done'
+                          ? 'bg-[#121821] border-slate-800/80 text-slate-400 hover:border-slate-600'
+                          : 'bg-[#151D28] border-slate-800 text-slate-200 hover:border-slate-600'
                   }`}
                 >
-                  {topPrompt.actionLabel}
+                  <div className="flex items-center justify-between gap-0.5 sm:gap-1">
+                    <span className="flex items-center gap-1 min-w-0">
+                      <span
+                        className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-xs shrink-0"
+                        style={{ backgroundColor: isDown ? '#EF4444' : ff.accentColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="font-display text-[11px] sm:text-[13px] font-bold truncate leading-none">
+                        {firstName}
+                      </span>
+                    </span>
+                    <span className="font-mono-tabular text-[10px] sm:text-[11px] font-bold shrink-0 flex items-center gap-0.5">
+                      {isDown ? (
+                        <span className="text-red-300">KO</span>
+                      ) : turnBadge.kind === 'done' ? (
+                        <span className="text-slate-400 inline-flex items-center gap-0.5">
+                          <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400" />
+                          0<span className="hidden sm:inline">/{ff.maxAp}</span>
+                        </span>
+                      ) : (
+                        <span className="text-slate-100">
+                          {ff.ap}<span className="hidden sm:inline">/{ff.maxAp}</span>
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 mt-1.5">
+                    <div className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                      {Array.from({ length: Math.max(4, ff.maxAp) }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className="w-1.5 h-1.5 rounded-[1px]"
+                          style={{
+                            backgroundColor:
+                              idx < ff.ap ? ff.accentColor : 'rgba(148, 163, 184, 0.22)',
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <span className="font-mono-tabular text-[9px] sm:text-[10px] text-slate-400 whitespace-nowrap">
+                      {ff.carryingId
+                        ? 'CARG'
+                        : ff.escortingVictimId
+                          ? 'COND'
+                          : turnBadge.kind === 'done'
+                            ? 'Agiu'
+                            : ffCond === 'ferido'
+                              ? 'FER'
+                              : ffCond === 'exposto'
+                                ? 'EXP'
+                                : ffCond === 'cansado'
+                                  ? 'CAN'
+                                  : unitCount >= 5
+                                    ? scbaShort
+                                    : `${squadChar}·${scbaShort}`}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Combined Actions Carousel + Pinned Right-Thumb End Turn CTA (Saves an entire row on mobile!) */}
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2">
+            {/* Context-Adaptive Action Dock */}
+            <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto touch-scroll-x tactical-scroll py-0.5">
+              {canRefillTruckHere && (
+                <button
+                  type="button"
+                  data-testid="refill-truck-btn"
+                  disabled={isTurnAnimating}
+                  onClick={onRefillTruck}
+                  title="Puxar linha adutora do hidrante conectado para abastecer a Viatura ABT-04 (+600 L e reabastecimento contínuo)"
+                  className="flex flex-col items-start justify-center px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md border border-cyan-400/85 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 min-h-[48px] md:min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-1 text-xs font-semibold leading-none">
+                    <Droplets className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                    <span>Abast. ABT</span>
+                  </span>
+                  <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
+                    Adutora · 1 PA
+                  </span>
+                </button>
+              )}
+
+              {primaryActions.map(renderActionButton)}
+
+              {hasHose &&
+                activeHoseLine &&
+                activeHoseLine.status !== 'connected' &&
+                selectedFf.status !== 'incapacitated' && (
+                  <button
+                    type="button"
+                    data-testid="quick-reconnect-hose-btn"
+                    disabled={isTurnAnimating}
+                    onClick={onQuickReconnectHose}
+                    title="Reconectar linha de mangueira imediatamente à ABT-04 ou hidrante ao alcance (1 PA)"
+                    className="flex flex-col items-start justify-center px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md border border-cyan-400/90 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 min-h-[48px] md:min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <span className="flex items-center gap-1 text-xs font-semibold leading-none">
+                      <Link2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                      <span>Reconectar</span>
+                    </span>
+                    <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
+                      Rápido · 1 PA
+                    </span>
+                  </button>
+                )}
+
+              {activeHoseLine && (
+                <button
+                  type="button"
+                  data-testid="disconnect-hose-btn"
+                  disabled={isTurnAnimating}
+                  onClick={onDisconnectHose}
+                  title="Soltar linha de mangueira atual para avançar livremente (0 PA)"
+                  className="flex flex-col items-start justify-center px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md border border-slate-600/80 bg-[#17202C] text-slate-300 hover:border-amber-400 hover:text-amber-200 min-h-[48px] md:min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-1 text-xs font-semibold leading-none">
+                    <Unlink2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                    <span>Soltar Linha</span>
+                  </span>
+                  <span className="font-mono-tabular text-[10px] opacity-75 mt-1 leading-none">
+                    0 PA
+                  </span>
+                </button>
+              )}
+
+              {canResupplyHere && (
+                <button
+                  type="button"
+                  data-testid="resupply-abt-btn"
+                  disabled={isTurnAnimating}
+                  onClick={onResupply}
+                  className="flex flex-col items-start justify-center px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md border border-emerald-500/80 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 min-h-[48px] md:min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <span className="text-xs font-semibold leading-none">ABT Reabast.</span>
+                  <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
+                    <span className="hidden md:inline">[U] · </span>1 PA
+                  </span>
+                </button>
+              )}
+
+              {secondaryActions.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="toggle-all-actions-btn"
+                  aria-expanded={showAllActions}
+                  onClick={() => setShowAllActions((v) => !v)}
+                  title="Mostrar ou recolher demais ações táticas disponíveis"
+                  className={`flex flex-col items-start justify-center px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md border min-h-[48px] md:min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    showAllActions
+                      ? 'border-sky-400/75 bg-sky-500/15 text-sky-100'
+                      : 'border-slate-700/80 bg-[#141C27] text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-1 text-xs font-semibold leading-none">
+                    <MoreHorizontal className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                    <span>{showAllActions ? 'Ocultar' : `Mais (+${secondaryActions.length})`}</span>
+                  </span>
+                  <span className="font-mono-tabular text-[10px] opacity-75 mt-1 leading-none">
+                    {showAllActions ? 'Recolher' : 'Todas ações'}
+                  </span>
                 </button>
               )}
             </div>
-          ) : (
-            <p data-testid="feedback-banner" className="text-slate-300 truncate">
-              {feedbackText}
-              {activeActionInfo && !activeActionInfo.disabled && activeActionInfo.mode !== 'move' && (
-                <span className="hidden lg:inline text-slate-400 ml-2">
-                  · Custo: {activeActionInfo.costLabel}
-                </span>
-              )}
-            </p>
-          )}
-        </div>
 
-        {/* Mobile Toggle for Firefighter Details */}
-        <button
-          type="button"
-          onClick={() => setMobileDetailsOpen((v) => !v)}
-          className="md:hidden px-2 py-1 rounded border border-slate-700 bg-[#17202C] text-[11px] text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
-        >
-          <span>{selectedFf.name.split(' ')[1] ?? selectedFf.name}</span>
-          {mobileDetailsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
-        </button>
-
-        {/* Desktop: Selected Firefighter Identity, Equipment & EPR */}
-        <div className="hidden md:flex items-center gap-2 text-slate-400 whitespace-nowrap shrink-0">
-          <span>
-            <strong className="text-slate-100">{selectedFf.name}</strong>
-            <span className="text-sky-300/90"> · {selectedFf.specialtyLabel}</span>
-          </span>
-
-          <span
-            data-testid="selected-ff-condition"
-            className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${FF_COND_BADGE_CLASS[cond]}`}
-          >
-            {FF_CONDITION_LABEL[cond]}
-          </span>
-
-          {exposureText !== 'Sem exposição ativa' && (
-            <span className="hidden xl:inline text-[11px] text-amber-300">{exposureText}</span>
-          )}
-
-          {/* Compact Equipment Loadout */}
-          <div
-            data-testid="selected-ff-equipment"
-            className="hidden xl:flex items-center gap-2 pl-1.5 border-l border-slate-800 text-[11px] text-slate-300"
-          >
-            {visibleEquipment.slice(0, 3).map((eq) => (
-              <span
-                key={eq.id}
-                title={eq.name}
-                className="inline-flex items-center gap-1"
-              >
-                {renderEquipmentIcon(eq)}
-                <span>
-                  {eq.shortName}
-                  {eq.charges !== undefined ? `(${eq.charges})` : ''}
-                </span>
-              </span>
-            ))}
-          </div>
-
-          {(hasHose || activeHoseLine) && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span
-                data-testid="selected-hose-status"
-                className={`font-mono-tabular font-semibold ${
-                  activeHoseLine?.status === 'connected'
-                    ? activeHoseLine.sourceKind === 'hydrant'
-                      ? 'text-cyan-300'
-                      : 'text-amber-300'
-                    : activeHoseLine
-                      ? 'text-red-400'
-                      : 'text-amber-400/90'
-                }`}
-              >
-                {activeHoseLine
-                  ? activeHoseLine.status === 'connected'
-                    ? `${hoseLineSourceShort} ${hoseLineLength}/${activeHoseLine.maxLength} · ${hoseLineFlowCap}L/m`
-                    : activeHoseLine.status === 'no_water'
-                      ? 'Sem água'
-                      : 'Linha interrompida'
-                  : 'Sem linha [H]'}
-              </span>
-            </>
-          )}
-
-          <button
-            type="button"
-            data-testid="toggle-squad-btn"
-            onClick={onToggleSquad}
-            title="Alternar agrupamento tático (0 PA)"
-            className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
-              squadIsBravo
-                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                : 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-            }`}
-          >
-            Eq. {squadIsBravo ? 'BRAVO' : 'ALFA'}
-          </button>
-
-          {scba && (
-            <button
-              type="button"
-              data-testid="selected-scba-btn"
-              onClick={onToggleScba}
-              title={`Proteção respiratória (EPR) — reserva ${SCBA_STATUS_LABEL[scbaLevel]}. Clique para alternar.`}
-              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
-                tutorialGuidance?.highlightTarget === 'selected-scba-btn'
-                  ? 'tutorial-highlight-ring'
-                  : ''
-              } ${
-                scba.active !== false
-                  ? scbaLevel === 'esgotado' || scbaLevel === 'critico'
-                    ? 'border-red-500/80 bg-red-500/15 text-red-300'
-                    : scbaLevel === 'atencao'
-                      ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
-                      : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                  : 'border-slate-600 bg-slate-800 text-slate-400'
-              }`}
-            >
-              EPR: {scba.active !== false ? SCBA_STATUS_LABEL[scbaLevel] : 'Off'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Row 2: Squad Selector | Contextual Action Bar | End Turn */}
-      <div className="px-2.5 sm:px-5 py-2 flex flex-col xl:flex-row xl:items-center gap-2">
-        {/* Squad Roster Strip */}
-        <div
-          className={`grid gap-1 sm:gap-1.5 shrink-0 rounded-md ${
-            squadHighlighted ? 'tutorial-highlight-ring p-0.5' : ''
-          } ${unitCount >= 5 ? 'grid-cols-5 xl:w-[496px]' : 'grid-cols-4 xl:w-[416px]'}`}
-          role="group"
-          aria-label="Guarnição de bombeiros"
-        >
-          {state.firefighters.map((ff) => {
-            const isSelected = ff.id === selectedFf.id;
-            const isDown = ff.status === 'incapacitated';
-            const firstName = ff.name.split(' ')[1] ?? ff.name;
-            const squadChar = ff.squad === 'bravo' ? 'B' : 'A';
-            const ffCond = ff.operationalCondition ?? computeFirefighterOperationalCondition(ff);
-            const turnBadge = getFirefighterTurnBadge(ff);
-            const scbaShortMap: Record<ReturnType<typeof getScbaStatusLevel>, string> = {
-              cheio: 'Cheio',
-              adequado: 'Adeq',
-              atencao: 'Baixo',
-              critico: 'Crít',
-              esgotado: 'Zero',
-            };
-            const scbaShort = scbaShortMap[getScbaStatusLevel(ff)];
-            return (
-              <button
-                key={ff.id}
-                type="button"
-                data-testid={`unit-${ff.id}`}
-                onClick={() => onSelectFirefighter(ff.id)}
-                aria-pressed={isSelected}
-                aria-label={`Selecionar ${ff.name}, ${ff.ap} de ${ff.maxAp} pontos de ação, condição ${FF_CONDITION_LABEL[ffCond]}`}
-                className={`text-left px-1.5 sm:px-2 py-1.5 rounded-md border transition-colors cursor-pointer min-h-[44px] min-w-0 overflow-hidden ${
-                  isSelected
-                    ? 'bg-[#1C2838] border-sky-300/90 text-white'
-                    : isDown
-                      ? 'bg-red-950/50 border-red-700/70 text-red-200'
-                      : turnBadge.kind === 'done'
-                        ? 'bg-[#121821] border-slate-800/80 text-slate-400 hover:border-slate-600'
-                        : 'bg-[#151D28] border-slate-800 text-slate-200 hover:border-slate-600'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-0.5 sm:gap-1">
-                  <span className="flex items-center gap-1 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-xs shrink-0"
-                      style={{ backgroundColor: isDown ? '#EF4444' : ff.accentColor }}
-                      aria-hidden="true"
-                    />
-                    <span className="font-display text-[11px] sm:text-[13px] font-bold truncate leading-none">
-                      {firstName}
-                    </span>
-                  </span>
-                  <span className="font-mono-tabular text-[10px] sm:text-[11px] font-bold shrink-0 flex items-center gap-0.5">
-                    {isDown ? (
-                      <span className="text-red-300">KO</span>
-                    ) : turnBadge.kind === 'done' ? (
-                      <span className="text-slate-400 inline-flex items-center gap-0.5">
-                        <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400" />
-                        0/{ff.maxAp}
-                      </span>
-                    ) : (
-                      <span className="text-slate-100">
-                        {ff.ap}/{ff.maxAp}
-                      </span>
-                    )}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-1 mt-1.5">
-                  <div className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
-                    {Array.from({ length: Math.max(4, ff.maxAp) }).map((_, idx) => (
-                      <span
-                        key={idx}
-                        className="w-1.5 h-1.5 rounded-[1px]"
-                        style={{
-                          backgroundColor:
-                            idx < ff.ap ? ff.accentColor : 'rgba(148, 163, 184, 0.22)',
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <span className="font-mono-tabular text-[9px] sm:text-[10px] text-slate-400 whitespace-nowrap">
-                    {ff.carryingId
-                      ? 'CARG'
-                      : ff.escortingVictimId
-                        ? 'COND'
-                        : turnBadge.kind === 'done'
-                          ? 'Agiu'
-                          : ffCond === 'ferido'
-                            ? 'FER'
-                            : ffCond === 'exposto'
-                              ? 'EXP'
-                              : ffCond === 'cansado'
-                                ? 'CAN'
-                                : unitCount >= 5
-                                  ? scbaShort
-                                  : `${squadChar}·${scbaShort}`}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Context-Adaptive Action Dock */}
-        <div className="flex-1 flex items-center gap-1.5 overflow-x-auto tactical-scroll p-0.5">
-          {canRefillTruckHere && (
-            <button
-              type="button"
-              data-testid="refill-truck-btn"
-              disabled={isTurnAnimating}
-              onClick={onRefillTruck}
-              title="Puxar linha adutora do hidrante conectado para abastecer a Viatura ABT-04 (+600 L e reabastecimento contínuo)"
-              className="flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border border-cyan-400/85 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
-              <span className="flex items-center gap-1 text-xs font-semibold leading-none">
-                <Droplets className="w-3.5 h-3.5" />
-                <span>Abast. ABT</span>
-              </span>
-              <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
-                Adutora · 1 PA
-              </span>
-            </button>
-          )}
-
-          {primaryActions.map(renderActionButton)}
-
-          {hasHose &&
-            activeHoseLine &&
-            activeHoseLine.status !== 'connected' &&
-            selectedFf.status !== 'incapacitated' && (
+            {/* Primary End Turn CTA (Pinned right thumb anchor on mobile & desktop) */}
+            <div className="shrink-0 flex items-center pl-1 border-l border-slate-800/80 md:border-l-0 md:pl-0">
               <button
                 type="button"
-                data-testid="quick-reconnect-hose-btn"
+                data-testid="end-turn-btn"
                 disabled={isTurnAnimating}
-                onClick={onQuickReconnectHose}
-                title="Reconectar linha de mangueira imediatamente à ABT-04 ou hidrante ao alcance (1 PA)"
-                className="flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border border-cyan-400/90 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                onClick={onEndTurn}
+                className={`px-3 sm:px-4 py-1.5 min-h-[48px] md:min-h-[44px] rounded-lg md:rounded-md font-display text-sm sm:text-base lg:text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap flex flex-col sm:flex-row items-center justify-center sm:gap-2 leading-none active:scale-95 ${
+                  endTurnHighlighted ? 'tutorial-highlight-ring' : ''
+                } ${
+                  isTurnAnimating
+                    ? 'bg-slate-700 text-slate-400 cursor-wait'
+                    : totalRemainingAp === 0
+                      ? 'bg-[#E5482E] hover:bg-[#DC3A20] text-white'
+                      : 'bg-amber-600 hover:bg-amber-500 text-slate-950'
+                }`}
               >
-                <span className="flex items-center gap-1 text-xs font-semibold leading-none">
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>Reconectar</span>
+                <span className="sm:hidden">{isTurnAnimating ? '...' : 'Próx. Turno'}</span>
+                <span className="hidden sm:inline">
+                  {isTurnAnimating ? 'Evoluindo...' : 'Encerrar Turno'}
                 </span>
-                <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
-                  Rápido · 1 PA
-                </span>
+                {!isTurnAnimating && (
+                  <span className="font-mono-tabular text-[10px] sm:text-xs opacity-90 mt-0.5 sm:mt-0">
+                    ({totalRemainingAp} PA)
+                  </span>
+                )}
               </button>
-            )}
-
-          {activeHoseLine && (
-            <button
-              type="button"
-              data-testid="disconnect-hose-btn"
-              disabled={isTurnAnimating}
-              onClick={onDisconnectHose}
-              title="Soltar linha de mangueira atual para avançar livremente (0 PA)"
-              className="flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border border-slate-600/80 bg-[#17202C] text-slate-300 hover:border-amber-400 hover:text-amber-200 min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
-              <span className="flex items-center gap-1 text-xs font-semibold leading-none">
-                <Unlink2 className="w-3.5 h-3.5" />
-                <span>Soltar Linha</span>
-              </span>
-              <span className="font-mono-tabular text-[10px] opacity-75 mt-1 leading-none">
-                0 PA
-              </span>
-            </button>
-          )}
-
-          {canResupplyHere && (
-            <button
-              type="button"
-              data-testid="resupply-abt-btn"
-              disabled={isTurnAnimating}
-              onClick={onResupply}
-              className="flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border border-emerald-500/80 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
-              <span className="text-xs font-semibold leading-none">ABT Reabast.</span>
-              <span className="font-mono-tabular text-[10px] opacity-85 mt-1 leading-none">
-                [U] · 1 PA
-              </span>
-            </button>
-          )}
-
-          {secondaryActions.length > 0 && (
-            <button
-              type="button"
-              data-testid="toggle-all-actions-btn"
-              aria-expanded={showAllActions}
-              onClick={() => setShowAllActions((v) => !v)}
-              title="Mostrar ou recolher demais ações táticas disponíveis"
-              className={`flex flex-col items-start justify-center px-2.5 py-1.5 rounded-md border min-h-[44px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                showAllActions
-                  ? 'border-sky-400/75 bg-sky-500/15 text-sky-100'
-                  : 'border-slate-700/80 bg-[#141C27] text-slate-300 hover:border-slate-500 hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-1 text-xs font-semibold leading-none">
-                <MoreHorizontal className="w-3.5 h-3.5" />
-                <span>{showAllActions ? 'Ocultar' : `Mais (+${secondaryActions.length})`}</span>
-              </span>
-              <span className="font-mono-tabular text-[10px] opacity-75 mt-1 leading-none">
-                {showAllActions ? 'Recolher' : 'Todas ações'}
-              </span>
-            </button>
-          )}
-        </div>
-
-        {/* Primary End Turn CTA */}
-        <div className="shrink-0 flex items-center">
-          <button
-            type="button"
-            data-testid="end-turn-btn"
-            disabled={isTurnAnimating}
-            onClick={onEndTurn}
-            className={`w-full xl:w-auto px-4 py-2 min-h-[44px] rounded-md font-display text-base sm:text-lg font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-2 ${
-              endTurnHighlighted ? 'tutorial-highlight-ring' : ''
-            } ${
-              isTurnAnimating
-                ? 'bg-slate-700 text-slate-400 cursor-wait'
-                : totalRemainingAp === 0
-                  ? 'bg-[#E5482E] hover:bg-[#DC3A20] text-white'
-                  : 'bg-amber-600 hover:bg-amber-500 text-slate-950'
-            }`}
-          >
-            <span>{isTurnAnimating ? 'Evoluindo...' : 'Encerrar Turno'}</span>
-            {!isTurnAnimating && (
-              <span className="font-mono-tabular text-xs opacity-90">({totalRemainingAp} PA)</span>
-            )}
-          </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
