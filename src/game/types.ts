@@ -171,6 +171,8 @@ export interface Tile {
   protectedTurns?: number;
   /** Área resfriada e estabilizada por água/rescaldo (inibe reignição e retarda reavanço do fogo por N turnos) */
   cooledTurns?: number;
+  /** Manta de espuma LGE ativa (abafa líquidos inflamáveis Classe B e bloqueia propagação por N turnos) */
+  foamBlanketTurns?: number;
   /** Célula encostada em imóvel vizinho sob risco de propagação */
   neighborRisk?: boolean;
   /** Descoberta de campo (informação incompleta) revelada ao explorar pela 1ª vez */
@@ -433,10 +435,25 @@ export interface PointOfInterest {
   calmedByTeam?: boolean;
 }
 
+export type FireClass = 'A' | 'B' | 'C';
+
+export type WindDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+export type WindIntensity = 'calmo' | 'moderado' | 'forte';
+
+export interface WindState {
+  direction: WindDirection;
+  speedKmh: number;
+  intensity: WindIntensity;
+  angleDeg: number;
+  label: string;
+}
+
 export type ActionMode =
   | 'move'
   | 'hose'
+  | 'foam'
   | 'hose_line'
+  | 'ladder'
   | 'truck_pos'
   | 'extinguisher'
   | 'protect'
@@ -494,6 +511,9 @@ export interface WaterSystemState {
   truckWaterLiters: number;
   truckMaxWaterLiters: number;
   truckFlowRateLpm: number;
+  /** Reserva de Líquido Gerador de Espuma (LGE) embarcado na ABT */
+  foamLiters?: number;
+  maxFoamLiters?: number;
   flowUsedThisTurn: Record<string, number>;
   hydrants: HydrantState[];
   hoseLines: HoseLineState[];
@@ -656,6 +676,8 @@ export interface MissionPreparationPlan {
   squadOverrides: Record<string, SquadGroup>;
   extraEquipmentByFf: Record<string, EquipmentKind | null>;
   preRequestedSupports: SupportResourceKind[];
+  purchaseAbtLockerPlus?: boolean;
+  proceduralSeed?: number;
 }
 
 export type SupportResourceKind =
@@ -1019,6 +1041,8 @@ export interface TacticalGameState {
   hardcoreMode?: boolean;
   /** Sistema de abastecimento de água, hidrantes e linhas de mangueira */
   waterSystem: WaterSystemState;
+  /** Condição meteorológica de vento atuando na propagação de fogo e fumaça */
+  wind?: WindState;
   /** Sistema integrado de Despacho, Preparação, Reconhecimento, Rádio e Apoio Externo */
   operations?: OperationsState;
   /** Eventos do último avanço de turno (para animação e relatório tático) */

@@ -6,6 +6,7 @@ import {
   soundEngine,
 } from './audio/soundEngine';
 import { OpsDrawerTab } from './components/CommandCenterDrawer';
+import { CityDutyModal } from './components/CityDutyModal';
 import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { DispatchPrepScreen } from './components/DispatchPrepScreen';
 import { OutcomeModal, PauseModal } from './components/GameModals';
@@ -34,9 +35,11 @@ import {
   performDisconnectHoseLine,
   performFightFire,
   performFirstAid,
+  performFoamAttack,
   performHoseLineAction,
   performInspect,
   performIsolate,
+  performLadderAction,
   performMove,
   performPositionTruck,
   performProtect,
@@ -55,14 +58,20 @@ import {
   CampaignState,
   changeFirefighterClassAtStation,
   createInitialCampaignState,
+  deductCampaignReputation,
+  hasStationUpgrade,
   loadCampaignState,
+  purchaseStationUpgrade,
   recruitReplacementForKia,
   resetCampaignState,
+  STATION_UPGRADE_CATALOG,
+  StationUpgradeId,
   toggleCampaignHardcore,
   trainFirefighterAtStation,
   treatFirefighterAtStation,
   unlockPerkForFirefighter,
 } from './game/campaign';
+import { applyProceduralVariationToBlueprint, CityDutyCall } from './game/cityDuty';
 import {
   cancelOperationalOrder,
   issueOperationalOrder,
@@ -82,7 +91,11 @@ import {
 } from './game/engine';
 import { posEqual } from './game/map';
 import { getMissionById, MISSION_RESIDENCIA_ALMEIDA } from './game/missions';
-import { markAllRadioRead, performRequestSupport } from './game/operations';
+import {
+  computeDispatchPrestigeCost,
+  markAllRadioRead,
+  performRequestSupport,
+} from './game/operations';
 import { loadMissionRecord, saveMissionVictory, SavedRecord } from './game/storage';
 import {
   evaluateTutorialEvent,
@@ -198,6 +211,15 @@ export function App() {
   );
   const [trainingModalOpen, setTrainingModalOpen] = useState(false);
   const [trainingModuleId, setTrainingModuleId] = useState<string | undefined>(undefined);
+
+  // Pillar 3: City Duty Map & Procedural Mission Variation State
+  const [cityDutyModalOpen, setCityDutyModalOpen] = useState(false);
+  const [cityDutyShiftSeed, setCityDutyShiftSeed] = useState<number>(1);
+  const [proceduralVariantEnabled, setProceduralVariantEnabled] = useState<boolean>(false);
+  const [proceduralSeed, setProceduralSeed] = useState<number>(2047);
+  const [dispatchProceduralSeed, setDispatchProceduralSeed] = useState<number | undefined>(
+    undefined,
+  );
 
   // High-consequence confirmation dialog state
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
@@ -325,9 +347,49 @@ export function App() {
         turnTimerRef.current = null;
       }
       const targetId = missionIdOverride ?? activeMissionId;
-      const blueprint = getMissionById(targetId);
-      setActiveMissionId(blueprint.config.id);
-      setRecord(loadMissionRecord(blueprint.config.id));
+      const baseBlueprint = getMissionById(targetId);
+      const effectiveSeed =
+        preparationPlan?.proceduralSeed ??
+        (proceduralVariantEnabled ? proceduralSeed : undefined);
+      const blueprint =
+        effectiveSeed !== undefined
+          ? applyProceduralVariationToBlueprint(baseBlueprint, effectiveSeed)
+          : baseBlueprint;
+
+      let effectiveCampaign = campaignOverride ?? campaign;
+      if (preparationPlan) {
+        const cost = computeDispatchPrestigeCost(
+          preparationPlan,
+          blueprint.config,
+          effectiveCampaign,
+        );
+        if (
+          preparationPlan.purchaseAbtLockerPlus &&
+          !hasStationUpgrade(effectiveCampaign, 'abt_locker_plus')
+        ) {
+          effectiveCampaign = purchaseStationUpgrade(effectiveCampaign, 'abt_locker_plus');
+        }
+        const remainingDispatchCost = Math.max(
+          0,
+          cost.totalCost -
+            (cost.includesLockerPlusUpgrade
+              ? STATION_UPGRADE_CATALOG.abt_locker_plus.cost
+              : 0),
+        );
+        if (remainingDispatchCost > 0) {
+          effectiveCampaign = deductCampaignReputation(
+            effectiveCampaign,
+            remainingDispatchCost,
+            `Despacho ampliado para ${blueprint.config.title}`,
+          );
+        }
+        if (effectiveCampaign !== (campaignOverride ?? campaign)) {
+          setCampaign(effectiveCampaign);
+        }
+      }
+
+      setActiveMissionId(baseBlueprint.config.id);
+      setRecord(loadMissionRecord(baseBlueprint.config.id));
       outcomeAppliedRef.current = false;
       setIsTurnAnimating(false);
       setTurnAnimEvents([]);
@@ -339,7 +401,7 @@ export function App() {
       const fresh = createInitialMissionState(
         blueprint,
         'playing',
-        campaignOverride ?? campaign,
+        effectiveCampaign,
         preparationPlan,
       );
       setGameState(fresh);
@@ -351,26 +413,34 @@ export function App() {
         document.activeElement.blur();
       }
     },
-    [activeMissionId, campaign],
+    [activeMissionId, campaign, proceduralVariantEnabled, proceduralSeed],
   );
 
   const openDispatch = useCallback(
-    (missionIdOverride?: string) => {
+    (missionIdOverride?: string, proceduralSeedOverride?: number) => {
       if (turnTimerRef.current !== null) {
         window.clearTimeout(turnTimerRef.current);
         turnTimerRef.current = null;
       }
       const targetId = missionIdOverride ?? activeMissionId;
-      const blueprint = getMissionById(targetId);
-      setActiveMissionId(blueprint.config.id);
-      setRecord(loadMissionRecord(blueprint.config.id));
+      const baseBlueprint = getMissionById(targetId);
+      const effectiveSeed =
+        proceduralSeedOverride ?? (proceduralVariantEnabled ? proceduralSeed : undefined);
+      const blueprint =
+        effectiveSeed !== undefined
+          ? applyProceduralVariationToBlueprint(baseBlueprint, effectiveSeed)
+          : baseBlueprint;
+      setDispatchProceduralSeed(effectiveSeed);
+      setActiveMissionId(baseBlueprint.config.id);
+      setRecord(loadMissionRecord(baseBlueprint.config.id));
+      setCityDutyModalOpen(false);
       setIsTurnAnimating(false);
       setShowLogDrawer(false);
       setPendingConfirm(null);
       soundEngine.play('select');
       setGameState(createInitialMissionState(blueprint, 'dispatch', campaign));
     },
-    [activeMissionId, campaign],
+    [activeMissionId, campaign, proceduralVariantEnabled, proceduralSeed],
   );
 
   const startMission = useCallback(
@@ -545,12 +615,14 @@ export function App() {
     const hints: Record<ActionMode, string> = {
       move: 'Clique em uma célula destacada em azul para deslocar o bombeiro.',
       hose: 'Clique em um foco de incêndio ou brasa em linha reta (requer linha pressurizada).',
+      foam: 'Clique em um foco Classe A/B ou combustível em linha reta para aplicar manta de Espuma LGE (bloqueado em área energizada).',
       hose_line: 'Clique na Viatura ABT, em um Hidrante ou no próprio bombeiro para conectar/reconectar a linha (máx. 8 células).',
       truck_pos: 'Clique na faixa viária destacada em âmbar (coluna esquerda) para reposicionar a Viatura ABT-04 (0 PA).',
       extinguisher: 'Clique em um foco adjacente ou na sua própria célula para usar o extintor (independente de água).',
       protect: 'Clique em uma célula ou passagem adjacente para criar linha de contenção úmida (bloqueia avanço do fogo).',
       isolate: 'Clique em quadro elétrico, registro de gás ou inflamável adjacente/local para isolar o risco.',
       door: 'Clique no cômodo através de uma porta ou janela adjacente para abrir ou fechar.',
+      ladder: 'Clique na sacada/escada ABT (2º andar) para subir ou descer, ou em janela externa adjacente para abrir acesso.',
       breach: 'Clique em uma porta trancada, janela, parede interna, escombros ou vítima presa.',
       inspect: 'Clique em um ponto suspeito (?) ou cômodo adjacente para investigar.',
       thermal: 'Clique na posição atual ou direção adjacente para varredura térmica através da fumaça.',
@@ -583,6 +655,10 @@ export function App() {
           res = performFightFire(gameState, selectedFf.id, pos, 'hose');
           fxKind = 'water';
           break;
+        case 'foam':
+          res = performFoamAttack(gameState, selectedFf.id, pos);
+          fxKind = 'water';
+          break;
         case 'hose_line':
           res = performHoseLineAction(gameState, selectedFf.id, pos);
           fxKind = 'water';
@@ -601,6 +677,10 @@ export function App() {
           break;
         case 'door':
           res = performToggleEdge(gameState, selectedFf.id, pos);
+          break;
+        case 'ladder':
+          res = performLadderAction(gameState, selectedFf.id, pos);
+          fxKind = 'support';
           break;
         case 'breach':
           res = performBreach(gameState, selectedFf.id, pos);
@@ -637,6 +717,8 @@ export function App() {
       if (res.ok) {
         if (activeMode === 'hose_line') {
           res = { ...res, sound: 'hose_connect' };
+        } else if (activeMode === 'ladder') {
+          res = { ...res, sound: 'ladder' };
         } else if (activeMode === 'move') {
           const destTile = res.state.tiles[pos.y]?.[pos.x];
           const fromTile = gameState.tiles[selectedFf.pos.y]?.[selectedFf.pos.x];
@@ -1077,6 +1159,18 @@ export function App() {
     setCampaign((prev) => recruitReplacementForKia(prev, ffId));
   }, []);
 
+  const handlePurchaseStationUpgrade = useCallback((upgradeId: StationUpgradeId) => {
+    soundEngine.play('victory');
+    setCampaign((prev) => purchaseStationUpgrade(prev, upgradeId));
+  }, []);
+
+  const handleSelectCityDutyCall = useCallback(
+    (call: CityDutyCall) => {
+      openDispatch(call.missionId, call.proceduralSeed);
+    },
+    [openDispatch],
+  );
+
   const handleResetCampaign = useCallback(() => {
     setPendingConfirm({
       dialog: {
@@ -1101,6 +1195,15 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
       const key = e.key.toLowerCase();
+
+      if (cityDutyModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          soundEngine.play('undo');
+          setCityDutyModalOpen(false);
+        }
+        return;
+      }
 
       if (trainingModalOpen) {
         if (e.key === 'Escape') {
@@ -1185,7 +1288,7 @@ export function App() {
         return;
       }
 
-      if (['1', '2', '3', '4', '5'].includes(key)) {
+      if (['1', '2', '3', '4', '5', '6', '7', '8'].includes(key)) {
         const idx = Number(key) - 1;
         const ff = gameState.firefighters[idx];
         if (ff) handleSelectFirefighter(ff.id);
@@ -1195,19 +1298,21 @@ export function App() {
       const modeHotkeys: Record<string, ActionMode> = {
         q: 'move',
         w: 'hose',
+        y: 'foam',
         h: 'hose_line',
         k: 'truck_pos',
         e: 'extinguisher',
         z: 'protect',
         j: 'isolate',
         d: 'door',
+        g: 'ladder',
         b: 'breach',
         i: 'inspect',
         t: 'thermal',
         f: 'first_aid',
         c: 'carry',
         x: 'trade',
-        g: 'support',
+        o: 'support',
       };
       if (modeHotkeys[key]) {
         e.preventDefault();
@@ -1221,6 +1326,7 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    cityDutyModalOpen,
     trainingModalOpen,
     pendingConfirm,
     gameState.phase,
@@ -1363,7 +1469,22 @@ export function App() {
         <StationScreen
           campaign={campaign}
           activeMissionId={activeMissionId}
+          proceduralVariantEnabled={proceduralVariantEnabled}
+          proceduralSeed={proceduralSeed}
           onDispatchMission={(id) => openDispatch(id)}
+          onOpenCityDuty={() => {
+            soundEngine.play('select');
+            setCityDutyModalOpen(true);
+          }}
+          onToggleProceduralVariant={() => {
+            soundEngine.play('select');
+            setProceduralVariantEnabled((v) => !v);
+          }}
+          onRerollProceduralSeed={() => {
+            soundEngine.play('select');
+            setProceduralSeed((prev) => ((prev * 1103 + 317) % 8999) + 1000);
+          }}
+          onPurchaseUpgrade={handlePurchaseStationUpgrade}
           onToggleHardcore={handleToggleHardcore}
           onTreat={handleTreat}
           onTrain={handleTrain}
@@ -1376,11 +1497,30 @@ export function App() {
         />
       )}
 
+      {/* City Duty Map Modal */}
+      {cityDutyModalOpen && (
+        <CityDutyModal
+          campaign={campaign}
+          shiftSeed={cityDutyShiftSeed}
+          hasUnfilledKia={campaign.roster.some((m) => m.kia)}
+          onRerollShift={() => {
+            soundEngine.play('select');
+            setCityDutyShiftSeed((s) => s + 1);
+          }}
+          onSelectCall={handleSelectCityDutyCall}
+          onClose={() => {
+            soundEngine.play('undo');
+            setCityDutyModalOpen(false);
+          }}
+        />
+      )}
+
       {/* Dispatch & Team Preparation Overlay */}
       {isDispatch && (
         <DispatchPrepScreen
           mission={gameState.mission}
           campaign={campaign}
+          proceduralSeed={dispatchProceduralSeed}
           onStartOperation={(plan) => executeStartMission(gameState.mission.id, undefined, plan)}
           onBackToStation={openStation}
         />

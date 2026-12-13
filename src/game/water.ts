@@ -56,6 +56,7 @@ export function createInitialWaterSystem(
   hydrantConfigs: HydrantConfig[] = [],
   truckInitialPos: GridPos = WATER_CONFIG.defaultTruckPos,
   truckCapacityLiters: number = WATER_CONFIG.truckInitialWaterLiters,
+  foamCapacityLiters: number = 120,
 ): WaterSystemState {
   const hydrants: HydrantState[] = hydrantConfigs.map((h) => ({
     ...h,
@@ -70,6 +71,8 @@ export function createInitialWaterSystem(
     truckWaterLiters: truckCapacityLiters,
     truckMaxWaterLiters: truckCapacityLiters,
     truckFlowRateLpm: WATER_CONFIG.truckFlowRateLpm,
+    foamLiters: foamCapacityLiters,
+    maxFoamLiters: foamCapacityLiters,
     flowUsedThisTurn: {},
     hydrants,
     hoseLines: [],
@@ -83,6 +86,8 @@ export function cloneWaterSystem(ws: WaterSystemState): WaterSystemState {
     truckWaterLiters: ws.truckWaterLiters,
     truckMaxWaterLiters: ws.truckMaxWaterLiters,
     truckFlowRateLpm: ws.truckFlowRateLpm,
+    foamLiters: ws.foamLiters ?? 120,
+    maxFoamLiters: ws.maxFoamLiters ?? 120,
     flowUsedThisTurn: { ...ws.flowUsedThisTurn },
     hydrants: ws.hydrants.map((h) => ({ ...h, pos: { ...h.pos } })),
     hoseLines: ws.hoseLines.map((l) => ({

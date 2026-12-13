@@ -3,6 +3,8 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  ArrowUp,
+  ArrowUpDown,
   Axe,
   Building2,
   CheckCircle2,
@@ -76,6 +78,7 @@ import {
 import { CERTAINTY_META, getTileCertainty } from '../game/command';
 import { getRoomById, isResupplyTile, manhattan, posEqual } from '../game/map';
 import { SUPPORT_RESOURCE_ORDER } from '../game/operations';
+import { classifyTileFire, FIRE_CLASS_CATALOG } from '../game/tacticalDepth';
 import { ContextualTutorialGuidance, TutorialProgress } from '../game/tutorial';
 import {
   ActionMode,
@@ -143,11 +146,13 @@ const ACTION_ACCENT_CLASS: Record<ActionMode, string> = {
   move: 'border-sky-400 bg-sky-500/20 text-sky-100',
   hose_line: 'border-cyan-400 bg-cyan-500/25 text-cyan-100',
   hose: 'border-sky-400 bg-sky-500/20 text-sky-100',
+  foam: 'border-teal-300 bg-teal-500/25 text-teal-100',
   extinguisher: 'border-cyan-400 bg-cyan-500/20 text-cyan-100',
   protect: 'border-sky-300 bg-sky-500/25 text-sky-100',
   isolate: 'border-emerald-400 bg-emerald-500/20 text-emerald-100',
   thermal: 'border-cyan-300 bg-cyan-500/20 text-cyan-100',
   door: 'border-amber-400 bg-amber-500/20 text-amber-100',
+  ladder: 'border-amber-300 bg-amber-500/25 text-amber-100',
   breach: 'border-orange-400 bg-orange-500/20 text-orange-100',
   inspect: 'border-amber-300 bg-amber-500/20 text-amber-100',
   first_aid: 'border-emerald-400 bg-emerald-500/20 text-emerald-100',
@@ -165,6 +170,8 @@ function renderActionIcon(mode: ActionMode, className = 'w-3.5 h-3.5'): React.Re
       return <Link2 className={className} />;
     case 'hose':
       return <Flame className={className} />;
+    case 'foam':
+      return <Droplets className={className} />;
     case 'extinguisher':
       return <Wind className={className} />;
     case 'protect':
@@ -175,6 +182,8 @@ function renderActionIcon(mode: ActionMode, className = 'w-3.5 h-3.5'): React.Re
       return <Scan className={className} />;
     case 'door':
       return <DoorOpen className={className} />;
+    case 'ladder':
+      return <ArrowUpDown className={className} />;
     case 'breach':
       return <Axe className={className} />;
     case 'inspect':
@@ -303,32 +312,31 @@ export const TacticalTopBar: React.FC<{
   return (
     <header className="relative shrink-0 z-30 flex items-center justify-between gap-1.5 sm:gap-2 safe-pt pb-1.5 sm:py-2 safe-px sm:px-4 bg-[#0F151E]/98 border-b border-slate-800/90">
       {/* Zone 1: Occurrence Identity, Turn & Situation */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-        <span className="hidden md:inline font-display text-base lg:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap truncate">
+      <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink">
+        <span className="hidden md:inline font-display text-sm lg:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap truncate max-w-[130px] lg:max-w-[170px] 2xl:max-w-[230px]">
           {state.mission.title}
         </span>
         <span aria-hidden="true" className="text-slate-700 hidden md:inline">·</span>
         <span
           data-testid="turn-counter"
-          className="font-mono-tabular text-xs sm:text-sm font-bold text-amber-400 whitespace-nowrap"
+          className="font-mono-tabular text-xs sm:text-sm font-bold text-amber-400 whitespace-nowrap shrink-0"
         >
           T{String(state.turn).padStart(2, '0')}
         </span>
-        <span aria-hidden="true" className="text-slate-700 hidden xl:inline">·</span>
-        <span className={`hidden xl:inline text-xs font-medium whitespace-nowrap ${situationStatus.cls}`}>
-          <span className="hidden 2xl:inline">Situação: </span>
+        <span aria-hidden="true" className="text-slate-700 hidden 2xl:inline">·</span>
+        <span className={`hidden 2xl:inline text-xs font-medium whitespace-nowrap ${situationStatus.cls}`}>
           {situationStatus.label}
         </span>
       </div>
 
-      {/* Zone 2: Essential Operational Readouts (Icon + Label + Tabular Value — zero overflow on 360px) */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs sm:text-[13px] min-w-0 shrink">
+      {/* Zone 2: Essential Operational Readouts (Icon + Tabular Value — crisp spacing from 360px to 1440px+) */}
+      <div className="flex items-center gap-1 sm:gap-2 lg:gap-2.5 text-[11px] sm:text-xs lg:text-[13px] min-w-0 shrink overflow-hidden">
         <div
-          className="flex items-center gap-1 whitespace-nowrap"
+          className="flex items-center gap-0.5 sm:gap-1 whitespace-nowrap shrink-0"
           title={`Vítimas evacuadas para Zona Segura: ${victimStats.rescued} de ${victimStats.total}`}
         >
-          <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
-          <span className="text-slate-400 hidden lg:inline">Vítimas</span>
+          <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+          <span className="text-slate-400 hidden 2xl:inline">Vítimas</span>
           <span
             data-testid="victims-counter"
             className={`font-mono-tabular font-bold ${
@@ -339,17 +347,17 @@ export const TacticalTopBar: React.FC<{
           </span>
         </div>
 
-        <span aria-hidden="true" className="text-slate-700">·</span>
+        <span aria-hidden="true" className="text-slate-700 shrink-0">·</span>
 
         <div
-          className="flex items-center gap-1 whitespace-nowrap"
+          className="flex items-center gap-0.5 sm:gap-1 whitespace-nowrap shrink-0"
           title={`Focos ativos: ${activeFires}${activeEmbers > 0 ? ` · Brasas com risco de reignição: ${activeEmbers}` : ''}`}
         >
           <Flame
-            className={`w-3.5 h-3.5 shrink-0 ${activeFires === 0 ? 'text-emerald-400' : 'text-orange-400'}`}
+            className={`w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 ${activeFires === 0 ? 'text-emerald-400' : 'text-orange-400'}`}
             aria-hidden="true"
           />
-          <span className="text-slate-400 hidden lg:inline">Focos</span>
+          <span className="text-slate-400 hidden 2xl:inline">Focos</span>
           <span
             data-testid="fires-counter"
             className={`font-mono-tabular font-bold ${activeFires === 0 ? 'text-emerald-400' : 'text-[#F87171]'}`}
@@ -361,13 +369,13 @@ export const TacticalTopBar: React.FC<{
 
         {activeGas > 0 && (
           <>
-            <span aria-hidden="true" className="text-slate-700 hidden md:inline">·</span>
+            <span aria-hidden="true" className="text-slate-700 hidden lg:inline shrink-0">·</span>
             <div
-              className="hidden md:flex items-center gap-1 whitespace-nowrap"
+              className="hidden lg:flex items-center gap-1 whitespace-nowrap shrink-0"
               title="Risco ativo de vazamento de gás ou combustível"
             >
               <AlertTriangle className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-              <span className="text-slate-400">
+              <span className="text-slate-400 hidden 2xl:inline">
                 {state.mission.scenarioType === 'posto' ? 'Comb.' : 'Gás'}
               </span>
               <span
@@ -382,10 +390,10 @@ export const TacticalTopBar: React.FC<{
           </>
         )}
 
-        <span aria-hidden="true" className="text-slate-700 hidden sm:inline">·</span>
+        <span aria-hidden="true" className="text-slate-700 hidden sm:inline shrink-0">·</span>
 
         <div
-          className="hidden sm:flex items-center gap-1 whitespace-nowrap"
+          className="hidden sm:flex items-center gap-1 whitespace-nowrap shrink-0"
           title={`Integridade estrutural do cenário: ${integrityPct}%`}
         >
           <Building2
@@ -394,7 +402,7 @@ export const TacticalTopBar: React.FC<{
             }`}
             aria-hidden="true"
           />
-          <span className="text-slate-400 hidden lg:inline">Estrutura</span>
+          <span className="text-slate-400 hidden 2xl:inline">Estrutura</span>
           <span
             data-testid="structure-counter"
             className={`font-mono-tabular font-bold ${
@@ -405,14 +413,14 @@ export const TacticalTopBar: React.FC<{
           </span>
         </div>
 
-        <span aria-hidden="true" className="text-slate-700">·</span>
+        <span aria-hidden="true" className="text-slate-700 shrink-0">·</span>
 
         <div
-          className="flex items-center gap-1 whitespace-nowrap"
-          title={`Reservatório da Viatura ABT-04: ${state.waterSystem.truckWaterLiters}/${state.waterSystem.truckMaxWaterLiters} L (${waterPct}%) · Bomba ${state.waterSystem.truckFlowRateLpm} L/min`}
+          className="flex items-center gap-0.5 sm:gap-1 whitespace-nowrap shrink-0"
+          title={`Reservatório da Viatura ABT-04: ${state.waterSystem.truckWaterLiters}/${state.waterSystem.truckMaxWaterLiters} L (${waterPct}%) · Espuma LGE: ${state.waterSystem.foamLiters ?? 120}/${state.waterSystem.maxFoamLiters ?? 120} L · Bomba ${state.waterSystem.truckFlowRateLpm} L/min`}
         >
           <Droplets
-            className={`w-3.5 h-3.5 shrink-0 ${
+            className={`w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 ${
               state.waterSystem.truckWaterLiters === 0
                 ? 'text-red-400'
                 : waterPct <= 35
@@ -421,7 +429,7 @@ export const TacticalTopBar: React.FC<{
             }`}
             aria-hidden="true"
           />
-          <span className="text-slate-400 hidden lg:inline">ABT</span>
+          <span className="text-slate-400 hidden 2xl:inline">ABT</span>
           <span
             data-testid="water-counter"
             className={`font-mono-tabular font-bold ${
@@ -433,12 +441,11 @@ export const TacticalTopBar: React.FC<{
             }`}
           >
             {state.waterSystem.truckWaterLiters}L
-            <span className="hidden 2xl:inline"> ({waterPct}%)</span>
           </span>
           {connectedHydrants.length > 0 && (
             <span
               data-testid="hydrant-status-indicator"
-              className={`hidden xl:inline font-mono-tabular text-[11px] font-semibold ${
+              className={`hidden 2xl:inline font-mono-tabular text-[11px] font-semibold ${
                 supplyingHydrant ? 'text-emerald-300' : 'text-cyan-300'
               }`}
             >
@@ -447,8 +454,37 @@ export const TacticalTopBar: React.FC<{
           )}
         </div>
 
+        {state.wind && (
+          <>
+            <span aria-hidden="true" className="text-slate-700 shrink-0">·</span>
+            <div
+              data-testid="topbar-wind-indicator"
+              className="flex items-center gap-0.5 sm:gap-1 whitespace-nowrap shrink-0"
+              title={`Vento ${state.wind.label} (${state.wind.intensity === 'forte' ? 'Forte — favorece propagação rápida' : state.wind.intensity === 'moderado' ? 'Moderado — empurra fumaça e chamas' : 'Fraco'})`}
+            >
+              <ArrowUp
+                className={`w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 transition-transform duration-300 ${
+                  state.wind.intensity === 'forte'
+                    ? 'text-orange-400'
+                    : state.wind.intensity === 'moderado'
+                      ? 'text-cyan-300'
+                      : 'text-slate-400'
+                }`}
+                style={{ transform: `rotate(${state.wind.angleDeg}deg)` }}
+                aria-hidden="true"
+              />
+              <span className="font-mono-tabular font-bold text-slate-200">
+                {state.wind.direction}
+              </span>
+              <span className="hidden md:inline font-mono-tabular text-[11px] text-slate-400">
+                {state.wind.speedKmh}km/h
+              </span>
+            </div>
+          </>
+        )}
+
         {state.neighborDamaged && (
-          <span className="hidden lg:inline font-mono-tabular text-xs font-bold text-orange-400 whitespace-nowrap">
+          <span className="hidden 2xl:inline font-mono-tabular text-xs font-bold text-orange-400 whitespace-nowrap shrink-0">
             · Vizinho atingido!
           </span>
         )}
@@ -456,6 +492,39 @@ export const TacticalTopBar: React.FC<{
 
       {/* Zone 3: Tactical Controls (Compact 44px trio on mobile <md, full bar on tablet/desktop md:) */}
       <div className="flex items-center gap-1.5 sm:gap-1 shrink-0">
+        {/* Top Bar Tactical Threat Overlay Toggle */}
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="topbar-threats-btn"
+          aria-pressed={visualOptions.showThreatOverlay}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onChangeVisualOptions({
+              ...visualOptions,
+              showThreatOverlay: !visualOptions.showThreatOverlay,
+            });
+          }}
+          aria-label={
+            visualOptions.showThreatOverlay
+              ? 'Ocultar camada de ameaças no mapa'
+              : 'Mostrar camada de ameaças no mapa'
+          }
+          title="Alternar sobreposição tática de ameaças (fogo, radiação térmica, gás, elétrico e estrutura)"
+          className={`hidden sm:flex h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+            visualOptions.showThreatOverlay
+              ? 'bg-orange-500/25 border-orange-400 text-orange-100'
+              : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
+          }`}
+        >
+          <AlertTriangle
+            className={`w-3.5 h-3.5 shrink-0 ${
+              visualOptions.showThreatOverlay ? 'text-orange-300' : 'text-slate-400'
+            }`}
+          />
+          <span className="hidden xl:inline">Ameaças</span>
+        </button>
+
         {/* Desktop & Tablet direct controls */}
         <button
           type="button"
@@ -1109,18 +1178,34 @@ export const TacticalOverlays: React.FC<{
                       ? ` · ${COMBUSTIBLE_LABEL[inspectedTileObj.combustible]}`
                       : ''}
                   </div>
-                  {state.inspectedTile && (() => {
-                    const cert = getTileCertainty(state, state.inspectedTile);
-                    const meta = CERTAINTY_META[cert];
-                    return (
-                      <span
-                        data-testid="tile-certainty-badge"
-                        className={`inline-block mt-1 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${meta.badgeClass}`}
-                      >
-                        {meta.label}
-                      </span>
-                    );
-                  })()}
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    {state.inspectedTile && (() => {
+                      const cert = getTileCertainty(state, state.inspectedTile);
+                      const meta = CERTAINTY_META[cert];
+                      return (
+                        <span
+                          data-testid="tile-certainty-badge"
+                          className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${meta.badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                      );
+                    })()}
+                    {(inspectedTileObj.explored || inspectedTileObj.thermalRevealed) && (() => {
+                      const fc = classifyTileFire(inspectedTileObj);
+                      if (!fc) return null;
+                      const def = FIRE_CLASS_CATALOG[fc];
+                      return (
+                        <span
+                          data-testid="tile-fire-class-badge"
+                          title={def.tacticalHint}
+                          className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded border ${def.badgeClass}`}
+                        >
+                          {def.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1138,6 +1223,20 @@ export const TacticalOverlays: React.FC<{
                 </p>
               ) : (
                 <div className="space-y-1.5 border-t border-slate-800 pt-2">
+                  {(() => {
+                    const fc = classifyTileFire(inspectedTileObj);
+                    if (!fc) return null;
+                    const def = FIRE_CLASS_CATALOG[fc];
+                    return (
+                      <div className="text-[11px] leading-snug text-slate-300 bg-[#151E2A] border border-slate-700/80 rounded px-2 py-1.5">
+                        <div className="font-semibold text-slate-100">
+                          {def.label}
+                        </div>
+                        <div className="text-slate-300 mt-0.5">{def.description}</div>
+                        <div className="text-slate-400 mt-0.5">{def.tacticalHint}</div>
+                      </div>
+                    );
+                  })()}
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-400">Incêndio</span>
                     <span
@@ -1146,20 +1245,24 @@ export const TacticalOverlays: React.FC<{
                           ? 'text-orange-300 font-semibold'
                           : inspectedTileObj.ember
                             ? 'text-amber-300 font-semibold'
-                            : (inspectedTileObj.protectedTurns ?? 0) > 0 || (inspectedTileObj.cooledTurns ?? 0) > 0
-                              ? 'text-cyan-300 font-semibold'
-                              : 'text-slate-300'
+                            : (inspectedTileObj.foamBlanketTurns ?? 0) > 0
+                              ? 'text-teal-300 font-semibold'
+                              : (inspectedTileObj.protectedTurns ?? 0) > 0 || (inspectedTileObj.cooledTurns ?? 0) > 0
+                                ? 'text-cyan-300 font-semibold'
+                                : 'text-slate-300'
                       }
                     >
                       {inspectedTileObj.fire > 0
                         ? `${FIRE_LABEL[inspectedTileObj.fire]}${(inspectedTileObj.cooledTurns ?? 0) > 0 ? ' · resfriando' : ''}`
                         : inspectedTileObj.ember
                           ? 'Brasa residual (risco de reignição)'
-                          : (inspectedTileObj.protectedTurns ?? 0) > 0
-                            ? `Contenção ativa (${inspectedTileObj.protectedTurns}T)`
-                            : (inspectedTileObj.cooledTurns ?? 0) > 0
-                              ? `Área resfriada e estabilizada (${inspectedTileObj.cooledTurns}T)`
-                              : 'Sem chamas'}
+                          : (inspectedTileObj.foamBlanketTurns ?? 0) > 0
+                            ? `Manta Espuma LGE (${inspectedTileObj.foamBlanketTurns}T)`
+                            : (inspectedTileObj.protectedTurns ?? 0) > 0
+                              ? `Contenção ativa (${inspectedTileObj.protectedTurns}T)`
+                              : (inspectedTileObj.cooledTurns ?? 0) > 0
+                                ? `Área resfriada e estabilizada (${inspectedTileObj.cooledTurns}T)`
+                                : 'Sem chamas'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
@@ -1205,8 +1308,19 @@ export const TacticalOverlays: React.FC<{
                   {((inspectedTileObj.electricalPanel && !inspectedTileObj.electricalShutoff) ||
                     (inspectedTileObj.gasValve && !inspectedTileObj.gasValveClosed) ||
                     inspectedTileObj.hazardFuel ||
+                    inspectedTileObj.fire > 0 ||
                     inspectedTileObj.rubble) && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
+                      {(inspectedTileObj.fire > 0 || inspectedTileObj.hazardFuel) &&
+                        !inspectedTileObj.electrified && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectMode('foam')}
+                            className="min-h-[42px] md:min-h-[30px] px-3 md:px-2.5 py-1.5 rounded-md md:rounded border border-teal-400/75 bg-teal-500/15 text-teal-200 hover:bg-teal-500/25 text-xs md:text-[11px] font-semibold cursor-pointer"
+                          >
+                            Espuma LGE <span className="hidden md:inline">[Y]</span> · 1 PA
+                          </button>
+                        )}
                       {((inspectedTileObj.electricalPanel && !inspectedTileObj.electricalShutoff) ||
                         (inspectedTileObj.gasValve && !inspectedTileObj.gasValveClosed) ||
                         inspectedTileObj.hazardFuel) && (
@@ -1670,6 +1784,8 @@ export const TacticalBottomDock: React.FC<{
       const hasTacticalTarget = act.validTargetCount > 0 && act.category !== 'equipe';
       const mustShow =
         act.mode === 'move' ||
+        act.mode === 'foam' ||
+        act.mode === 'ladder' ||
         act.mode === state.activeMode ||
         act.mode === tutorialMode ||
         act.contextRelevant ||
@@ -2142,7 +2258,7 @@ export const TacticalBottomDock: React.FC<{
               squadHighlighted ? 'tutorial-highlight-ring p-0.5' : ''
             } ${
               unitCount >= 5
-                ? 'flex overflow-x-auto touch-scroll-x gap-1.5 md:grid md:grid-cols-5 xl:w-[496px]'
+                ? 'flex overflow-x-auto touch-scroll-x tactical-scroll gap-1.5 xl:max-w-[520px]'
                 : 'grid grid-cols-4 gap-1.5 xl:w-[416px]'
             }`}
             role="group"
@@ -2172,7 +2288,7 @@ export const TacticalBottomDock: React.FC<{
                   aria-pressed={isSelected}
                   aria-label={`Selecionar ${ff.name}, ${ff.ap} de ${ff.maxAp} pontos de ação, condição ${FF_CONDITION_LABEL[ffCond]}`}
                   className={`text-left px-1.5 sm:px-2 py-1.5 rounded-lg md:rounded-md border transition-colors cursor-pointer min-h-[46px] md:min-h-[44px] ${
-                    unitCount >= 5 ? 'min-w-[78px] md:min-w-0 shrink-0' : 'min-w-0'
+                    unitCount >= 5 ? 'min-w-[84px] shrink-0' : 'min-w-0'
                   } overflow-hidden active:scale-[0.98] ${
                     isSelected
                       ? 'bg-[#1C2838] border-sky-300/90 text-white'

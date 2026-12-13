@@ -27,6 +27,7 @@ import {
 import { createReinforcementFirefighter } from './missions';
 import { appendTimelineEntry, syncOrdersAndRadioAfterAction } from './command';
 import { pushRadioMessage, pushTraceDecision } from './operations';
+import { classifyTileFire, FOAM_CONFIG } from './tacticalDepth';
 import {
   ActionMode,
   ActionResult,
@@ -213,6 +214,75 @@ export function getValidTargetsForMode(state: TacticalGameState, ff: Firefighter
         if (hasClearLine(state, ff.pos, p, maxR, 'water')) {
           targets.push(p);
         }
+      }
+    }
+    return targets;
+  }
+
+  if (mode === 'foam') {
+    const foamLeft = state.waterSystem.foamLiters ?? FOAM_CONFIG.defaultTankLiters;
+    if (ff.ap < 1 || foamLeft < FOAM_CONFIG.dischargeLiters) return [];
+    const maxR = hasEquipment(ff, 'hose') ? getHoseRange(ff) : 1;
+    for (let y = 0; y < state.height; y++) {
+      for (let x = 0; x < state.width; x++) {
+        const p = { x, y };
+        if (manhattan(ff.pos, p) > maxR) continue;
+        const t = state.tiles[y][x];
+        const hasTargetableHazard = t.fire > 0 || t.ember || t.hazardFuel || (t.gas ?? 0) > 0;
+        if (!hasTargetableHazard) continue;
+        if (hasClearLine(state, ff.pos, p, maxR, 'water')) {
+          targets.push(p);
+        }
+      }
+    }
+    return targets;
+  }
+
+  if (mode === 'ladder') {
+    if (ff.ap < 1) return [];
+    const ladderPos = state.mission.ladderAccessPos;
+    const truckPos = state.waterSystem.truckPos;
+    if (state.mission.hasSecondFloor && ladderPos) {
+      const ffFloor = state.tiles[ff.pos.y][ff.pos.x].floor ?? 1;
+      const canAscendFromGround =
+        ffFloor !== 2 &&
+        (manhattan(ff.pos, truckPos) <= 2 ||
+          isSafeZoneTile(state, ff.pos) ||
+          manhattan(ff.pos, ladderPos) === 1);
+      const onLadderBalcony = ffFloor === 2 && manhattan(ff.pos, ladderPos) <= 1;
+      if (canAscendFromGround && !getFirefighterAt(state, ladderPos)) {
+        targets.push({ ...ladderPos });
+      }
+      if (onLadderBalcony) {
+        // Allow descending safely back beside the ABT truck or onto ground floor adjacent to ladder
+        const landing = { x: Math.min(state.width - 1, truckPos.x + 1), y: truckPos.y };
+        if (!getFirefighterAt(state, landing)) {
+          targets.push(landing);
+        } else {
+          for (const sz of state.mission.safeZoneTiles) {
+            if (!getFirefighterAt(state, sz)) {
+              targets.push({ ...sz });
+              break;
+            }
+          }
+        }
+        for (const dir of CARDINAL_DIRS) {
+          const gp = { x: ladderPos.x + dir.x, y: ladderPos.y + dir.y };
+          if (!inBounds(state, gp.x, gp.y)) continue;
+          const gt = state.tiles[gp.y][gp.x];
+          if ((gt.floor ?? 1) !== 2 && !getFirefighterAt(state, gp) && !targets.some((t) => posEqual(t, gp))) {
+            targets.push(gp);
+          }
+        }
+      }
+    }
+    // Also allow using the ABT ladder on any adjacent exterior window (opens/vents exterior access)
+    for (const dir of CARDINAL_DIRS) {
+      const p = { x: ff.pos.x + dir.x, y: ff.pos.y + dir.y };
+      if (!inBounds(state, p.x, p.y)) continue;
+      const edge = getEdge(state.edges, ff.pos, p);
+      if (edge?.kind === 'window' && edge.isExterior && edge.windowState === 'closed') {
+        if (!targets.some((t) => posEqual(t, p))) targets.push(p);
       }
     }
     return targets;
@@ -2367,5 +2437,254 @@ export function performPositionTruck(state: TacticalGameState, targetPos: GridPo
     fxPos: targetPos,
   };
 }
+
+/**
+ * Applies LGE Firefighting Foam (Espuma LGE [Y]) onto a target cell.
+ * Highly effective on Class B flammable liquid/fuel fires (neutralizes fuel vapors,
+ * suppresses up to 3 fire levels, and establishes a 3-turn foam blanket).
+ * Refuses to spray energized Class C electrical tiles to prevent electrocution.
+ */
+export function performFoamAttack(
+  state: TacticalGameState,
+  ffId: string,
+  targetPos: GridPos,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado(a).`);
+  if (ff.ap < 1) return fail(state, `${ff.callsign} não possui PA suficiente.`);
+
+  const foamLeft = state.waterSystem.foamLiters ?? FOAM_CONFIG.defaultTankLiters;
+  if (foamLeft < FOAM_CONFIG.dischargeLiters) {
+    return fail(state, 'Reserva de espuma LGE esgotada na ABT-04 — reabasteça ou use mangueira/extintor.');
+  }
+
+  const maxR = hasEquipment(ff, 'hose') ? getHoseRange(ff) : 1;
+  if (manhattan(ff.pos, targetPos) > maxR || !hasClearLine(state, ff.pos, targetPos, maxR, 'water')) {
+    return fail(state, `Alvo fora do alcance de aplicação de espuma LGE (alcance ${maxR}).`);
+  }
+
+  const rawTile = state.tiles[targetPos.y]?.[targetPos.x];
+  if (!rawTile) return fail(state, 'Setor inválido para espuma LGE.');
+
+  const fireClass = classifyTileFire(rawTile);
+  if (fireClass === 'C') {
+    return fail(
+      state,
+      'PERIGO CLASSE C: setor energizado! Desligue o quadro elétrico com Isolar [J] antes de aplicar espuma LGE.',
+    );
+  }
+
+  if (rawTile.fire === 0 && !rawTile.ember && !rawTile.hazardFuel && (rawTile.gas ?? 0) === 0) {
+    return fail(state, 'Não há chamas, brasas nem combustível/vapor neste setor para abafar com LGE.');
+  }
+
+  const next = cloneStateForAction(state);
+  const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+  const tile = next.tiles[targetPos.y][targetPos.x];
+  const metrics = ensureMetrics(nextFf);
+
+  const isClassB = fireClass === 'B';
+  const reduction = isClassB ? 3 : 2;
+  const prevFire = tile.fire;
+  tile.fire = Math.max(0, tile.fire - reduction);
+  if (tile.fire === 0) {
+    tile.ember = false;
+  }
+  tile.foamBlanketTurns = FOAM_CONFIG.blanketTurns;
+  tile.cooledTurns = Math.max(tile.cooledTurns ?? 0, 2);
+  if (tile.hazardFuel) {
+    tile.hazardFuel = false;
+    next.hazardsIsolated = (next.hazardsIsolated ?? 0) + 1;
+    metrics.hazardsIsolated += 1;
+  }
+  if ((tile.gas ?? 0) > 0) {
+    tile.gas = Math.max(0, (tile.gas ?? 0) - 2);
+  }
+  if (tile.smoke > 0) {
+    tile.smoke = Math.max(0, tile.smoke - 1);
+  }
+
+  next.waterSystem.foamLiters = Math.max(0, foamLeft - FOAM_CONFIG.dischargeLiters);
+  if (next.waterSystem.truckWaterLiters > 0) {
+    const waterUsed = Math.min(next.waterSystem.truckWaterLiters, FOAM_CONFIG.waterMixLiters);
+    next.waterSystem.truckWaterLiters -= waterUsed;
+    next.waterSystem.telemetry.totalWaterUsedLiters += waterUsed;
+    next.waterSystem.telemetry.truckWaterUsedLiters += waterUsed;
+  }
+
+  if (prevFire > tile.fire) {
+    metrics.firesReduced += prevFire - tile.fire;
+  }
+  metrics.containmentPlaced += 1;
+
+  nextFf.ap = Math.max(0, nextFf.ap - 1);
+  nextFf.exhaustion = Math.min(100, nextFf.exhaustion + 6);
+  nextFf.operationalCondition = computeFirefighterOperationalCondition(nextFf);
+
+  const classNote = isClassB
+    ? 'Classe B abafada (combustível neutralizado + manta LGE por 3 turnos)'
+    : 'Manta de espuma LGE aplicada por 3 turnos';
+  const msg = `${nextFf.callsign} aplicou Espuma LGE (-${FOAM_CONFIG.dischargeLiters} L): ${classNote}.`;
+  appendLog(next, msg);
+  if (next.operations) {
+    next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', msg);
+  }
+  const finalState = syncOrdersAndRadioAfterAction(
+    state,
+    recomputeVisibility(next),
+    ffId,
+    'fight_fire',
+    targetPos,
+  );
+
+  return {
+    state: finalState,
+    ok: true,
+    message: msg,
+    sound: 'hose',
+    fxPos: targetPos,
+  };
+}
+
+/**
+ * Uses the ABT-04 Extension Ladder (Escada ABT [G]) to climb directly to/from the 2nd floor
+ * balcony landing (e.g. OC-07) or rapidly vent/access an adjacent exterior window.
+ */
+export function performLadderAction(
+  state: TacticalGameState,
+  ffId: string,
+  targetPos: GridPos,
+): ActionResult {
+  const ff = state.firefighters.find((f) => f.id === ffId);
+  if (!ff) return fail(state, 'Bombeiro não encontrado.');
+  if (ff.status === 'incapacitated') return fail(state, `${ff.name} está incapacitado(a).`);
+  if (ff.ap < 1) return fail(state, `${ff.callsign} não possui PA suficiente.`);
+
+  const ladderPos = state.mission.ladderAccessPos;
+  const truckPos = state.waterSystem.truckPos;
+
+  // Case 1: Multi-story ABT ladder ascent / descent
+  if (state.mission.hasSecondFloor && ladderPos) {
+    const ffFloor = state.tiles[ff.pos.y][ff.pos.x].floor ?? 1;
+    const canAscendFromGround =
+      ffFloor !== 2 &&
+      (manhattan(ff.pos, truckPos) <= 2 ||
+        isSafeZoneTile(state, ff.pos) ||
+        manhattan(ff.pos, ladderPos) === 1);
+    const onLadderBalcony = ffFloor === 2 && manhattan(ff.pos, ladderPos) <= 1;
+
+    if (canAscendFromGround && posEqual(targetPos, ladderPos)) {
+      if (getFirefighterAt(state, ladderPos)) {
+        return fail(state, 'Patamar da escada ABT no 2º pavimento está ocupado.');
+      }
+      const next = cloneStateForAction(state);
+      const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+      nextFf.pos = { ...ladderPos };
+      nextFf.ap = Math.max(0, nextFf.ap - 1);
+      nextFf.exhaustion = Math.min(100, nextFf.exhaustion + 8);
+      nextFf.operationalCondition = computeFirefighterOperationalCondition(nextFf);
+      if (nextFf.carryingId && nextFf.carryingKind === 'victim') {
+        const v = next.pois.find((p) => p.id === nextFf.carryingId);
+        if (v) v.pos = { ...ladderPos };
+      }
+      const msg = `${nextFf.callsign} subiu pela escada estendida da ABT-04 até o 2º pavimento.`;
+      appendLog(next, msg);
+      if (next.operations) {
+        next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', msg);
+      }
+      const finalState = syncOrdersAndRadioAfterAction(
+        state,
+        recomputeVisibility(next),
+        ffId,
+        'move',
+        ladderPos,
+      );
+      return {
+        state: finalState,
+        ok: true,
+        message: msg,
+        sound: 'ladder',
+        fxPos: ladderPos,
+      };
+    }
+
+    const targetFloor = state.tiles[targetPos.y]?.[targetPos.x]?.floor ?? 1;
+    const isValidGroundLanding =
+      isSafeZoneTile(state, targetPos) ||
+      (targetFloor !== 2 && manhattan(targetPos, ladderPos) === 1);
+    if (onLadderBalcony && isValidGroundLanding) {
+      if (getFirefighterAt(state, targetPos)) {
+        return fail(state, 'Ponto de desembarque junto à ABT está ocupado.');
+      }
+      const next = cloneStateForAction(state);
+      const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+      nextFf.pos = { ...targetPos };
+      nextFf.ap = Math.max(0, nextFf.ap - 1);
+      nextFf.exhaustion = Math.min(100, nextFf.exhaustion + 6);
+      nextFf.operationalCondition = computeFirefighterOperationalCondition(nextFf);
+
+      let rescueSuffix = '';
+      if (nextFf.carryingId && nextFf.carryingKind === 'victim') {
+        const v = next.pois.find((p) => p.id === nextFf.carryingId);
+        if (v) {
+          v.pos = { ...targetPos };
+          v.carriedBy = null;
+          v.rescued = true;
+          nextFf.carryingId = null;
+          nextFf.carryingKind = null;
+          ensureMetrics(nextFf).victimsRescued += 1;
+          rescueSuffix = ` Vítima ${v.name} evacuada com segurança pela escada!`;
+        }
+      }
+
+      const msg = `${nextFf.callsign} desceu pela escada ABT-04 até a Zona Segura.${rescueSuffix}`;
+      appendLog(next, msg);
+      if (next.operations) {
+        next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', msg);
+      }
+      return {
+        state: recomputeVisibility(next),
+        ok: true,
+        message: msg,
+        sound: rescueSuffix ? 'rescue' : 'ladder',
+        fxPos: targetPos,
+      };
+    }
+  }
+
+  // Case 2: Exterior window rapid ladder access / ventilation
+  if (manhattan(ff.pos, targetPos) === 1) {
+    const edge = getEdge(state.edges, ff.pos, targetPos);
+    if (edge?.kind === 'window' && edge.isExterior && edge.windowState === 'closed') {
+      const next = cloneStateForAction(state);
+      const nextFf = next.firefighters.find((f) => f.id === ffId)!;
+      const nextEdge = getEdge(next.edges, ff.pos, targetPos)!;
+      nextEdge.windowState = 'open';
+      nextFf.ap = Math.max(0, nextFf.ap - 1);
+      ensureMetrics(nextFf).accessesBreached += 1;
+      const msg = `${nextFf.callsign} posicionou escada de gancho e abriu janela externa para acesso e ventilação.`;
+      appendLog(next, msg);
+      if (next.operations) {
+        next.operations = pushTraceDecision(next.operations, next.turn, 'tatica', msg);
+      }
+      return {
+        state: recomputeVisibility(next),
+        ok: true,
+        message: msg,
+        sound: 'ladder',
+        fxPos: targetPos,
+      };
+    }
+  }
+
+  return fail(
+    state,
+    state.mission.hasSecondFloor
+      ? 'Aproxime-se da viatura ABT-04 ou do patamar do 2º andar para usar a Escada ABT [G].'
+      : 'Aproxime-se de uma janela externa fechada para posicionar a Escada ABT [G].',
+  );
+}
+
 
 

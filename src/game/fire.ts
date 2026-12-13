@@ -1,4 +1,5 @@
 import { CARDINAL_DIRS, getEdge, inBounds, isEdgeVenting } from './map';
+import { advanceWindForTurn, getWindSpreadBonus } from './tacticalDepth';
 import { CombustibleType, Edge, GridPos, TacticalGameState, Tile, TurnEvent } from './types';
 
 /**
@@ -297,13 +298,15 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           continue;
         }
 
-        // Wet Containment Line blocks fire spread across this tile!
-        if ((target.protectedTurns ?? 0) > 0) {
+        // Wet Containment Line or LGE Foam Blanket blocks fire spread across this tile!
+        if ((target.protectedTurns ?? 0) > 0 || (target.foamBlanketTurns ?? 0) > 0) {
           pushEvent(
             'containment_hold',
             { x: nx, y: ny },
-            'Contenção segurou!',
-            `Linha de proteção impediu o avanço das chamas em (${nx + 1},${ny + 1}).`,
+            (target.foamBlanketTurns ?? 0) > 0 ? 'Manta LGE segurou!' : 'Contenção segurou!',
+            (target.foamBlanketTurns ?? 0) > 0
+              ? `Manta de espuma LGE bloqueou o avanço das chamas em (${nx + 1},${ny + 1}).`
+              : `Linha de proteção impediu o avanço das chamas em (${nx + 1},${ny + 1}).`,
             'info',
           );
           continue;
@@ -315,7 +318,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
           continue;
         }
 
-        // Open passage between tiles: calculate spread probability
+        // Open passage between tiles: calculate spread probability (including directional wind!)
         if (prevFire[ny][nx] === 0 && target.combustible !== 'none') {
           const base = f === 1 ? 0.14 : f === 2 ? 0.30 : 0.48;
           const targetVented = roomVentilation.get(target.roomId) ?? false;
@@ -327,15 +330,20 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
             (target.roomType === 'vegetation' || target.roomType === 'barn' || target.roomType === 'rural_house')
               ? 0.12
               : 0;
+          const directionalWindBonus =
+            isOpenAirType(tile.roomType) || isOpenAirType(target.roomType) || targetVented || isVented
+              ? getWindSpreadBonus(state.wind, dir.x, dir.y)
+              : getWindSpreadBonus(state.wind, dir.x, dir.y) * 0.4;
           const spreadChance = Math.min(
-            0.88,
+            0.9,
             Math.max(
               targetCooled ? 0.03 : 0.05,
               base +
                 combustibleSpreadBonus(target.combustible) +
                 ventDraftBonus +
                 cooledPenalty +
-                vegetationWindBonus,
+                vegetationWindBonus +
+                directionalWindBonus,
             ),
           );
           if (rand() < spreadChance) {
@@ -673,15 +681,20 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
         }
       }
 
-      // Decrement wet containment & cooling turns after defending this turn's spread/reignition
+      // Decrement wet containment, cooling & LGE foam blanket turns after defending this turn
       if ((tile.protectedTurns ?? 0) > 0) {
         tile.protectedTurns = Math.max(0, (tile.protectedTurns ?? 0) - 1);
       }
       if ((tile.cooledTurns ?? 0) > 0) {
         tile.cooledTurns = Math.max(0, (tile.cooledTurns ?? 0) - 1);
       }
+      if ((tile.foamBlanketTurns ?? 0) > 0) {
+        tile.foamBlanketTurns = Math.max(0, (tile.foamBlanketTurns ?? 0) - 1);
+      }
     }
   }
+
+  const windStep = advanceWindForTurn(state.wind, rand(), state.turn);
 
   return {
     state: {
@@ -689,6 +702,7 @@ export function simulateFireAndSmokeTurn(state: TacticalGameState): {
       rngState: rng,
       tiles,
       edges,
+      wind: windStep.wind,
       structuralIntegrity,
       neighborDamaged,
     },

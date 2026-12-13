@@ -104,6 +104,10 @@ function getModeColorHex(mode: ActionMode): number {
       return 0xa78bfa;
     case 'hose_line':
       return 0x06b6d4;
+    case 'foam':
+      return 0x2dd4bf;
+    case 'ladder':
+      return 0xfbbf24;
     case 'truck_pos':
       return 0xf59e0b;
   }
@@ -1507,14 +1511,20 @@ export class TacticalScene3D {
           tv.threatMesh.visible = false;
         }
 
-        // Wet Containment Shield, Cooled/Stabilized Area, Electrified Floor & Gas Cloud visuals
+        // Wet Containment Shield, Foam LGE Blanket, Cooled/Stabilized Area, Electrified Floor & Gas Cloud visuals
+        const isFoamBlanket = (tile.foamBlanketTurns ?? 0) > 0;
         const isProtected = (tile.protectedTurns ?? 0) > 0;
         const isCooled = (tile.cooledTurns ?? 0) > 0 && tile.fire === 0;
-        tv.protectMesh.visible = canSeeHazard && (isProtected || isCooled);
+        tv.protectMesh.visible = canSeeHazard && (isFoamBlanket || isProtected || isCooled);
         if (tv.protectMesh.visible) {
           const pm = tv.protectMesh.material as THREE.MeshBasicMaterial;
-          pm.color.setHex(palette.moveHighlight);
-          pm.opacity = isProtected ? 0.45 : 0.22;
+          if (isFoamBlanket) {
+            pm.color.setHex(0x99f6e4);
+            pm.opacity = 0.52;
+          } else {
+            pm.color.setHex(palette.moveHighlight);
+            pm.opacity = isProtected ? 0.45 : 0.22;
+          }
         }
         tv.electricMesh.visible = canSeeHazard && Boolean(tile.electrified);
         if (tv.electricMesh.visible) {

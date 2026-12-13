@@ -9,16 +9,25 @@ import {
   Hammer,
   HeartPulse,
   Lock,
+  Map,
+  Package,
   RadioTower,
+  RefreshCw,
   RotateCcw,
   Shield,
   ShieldAlert,
+  Shuffle,
   Sparkles,
   UserPlus,
   Users,
   Radiation,
 } from 'lucide-react';
-import { CampaignState } from '../game/campaign';
+import {
+  CampaignState,
+  hasStationUpgrade,
+  STATION_UPGRADE_CATALOG,
+  StationUpgradeId,
+} from '../game/campaign';
 import {
   canUnlockSkill,
   FIREFIGHTER_CLASS_LIST,
@@ -61,7 +70,13 @@ const SCENARIO_TYPE_LABELS: Record<ScenarioType, string> = {
 interface StationScreenProps {
   campaign: CampaignState;
   activeMissionId: string;
+  proceduralVariantEnabled: boolean;
+  proceduralSeed: number;
   onDispatchMission: (missionId: string) => void;
+  onOpenCityDuty: () => void;
+  onToggleProceduralVariant: () => void;
+  onRerollProceduralSeed: () => void;
+  onPurchaseUpgrade: (upgradeId: StationUpgradeId) => void;
   onToggleHardcore: () => void;
   onTreat: (ffId: string) => void;
   onTrain: (ffId: string) => void;
@@ -105,7 +120,13 @@ function renderClassIcon(classId: FirefighterClassId, className = 'w-4 h-4') {
 export const StationScreen: React.FC<StationScreenProps> = ({
   campaign,
   activeMissionId,
+  proceduralVariantEnabled,
+  proceduralSeed,
   onDispatchMission,
+  onOpenCityDuty,
+  onToggleProceduralVariant,
+  onRerollProceduralSeed,
+  onPurchaseUpgrade,
   onToggleHardcore,
   onTreat,
   onTrain,
@@ -119,6 +140,8 @@ export const StationScreen: React.FC<StationScreenProps> = ({
   const [selectedMemberId, setSelectedMemberId] = useState<string>(
     () => campaign.roster[0]?.id ?? 'ff_1',
   );
+  const lockerPlusInstalled = hasStationUpgrade(campaign, 'abt_locker_plus');
+  const lockerPlusDef = STATION_UPGRADE_CATALOG.abt_locker_plus;
 
   const hasUnfilledKia = campaign.roster.some((m) => m.kia);
   const selectedMember =
@@ -187,6 +210,16 @@ export const StationScreen: React.FC<StationScreenProps> = ({
 
           <button
             type="button"
+            data-testid="open-city-duty-btn"
+            onClick={onOpenCityDuty}
+            className="px-3 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/75 text-amber-200 font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Map className="w-3.5 h-3.5" />
+            <span>Mapa de Plantão</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="station-training-btn"
             onClick={onOpenTrainingCenter}
             className="px-3 py-1.5 rounded bg-[#162130] hover:bg-[#1E2E42] border border-sky-500/50 text-sky-200 font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
@@ -243,6 +276,54 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                 ).length}
                 /{MISSIONS.length} concluídas
               </span>
+            </div>
+
+            {/* Procedural Shift Variation & City Duty Quick Controls */}
+            <div
+              data-testid="procedural-variation-bar"
+              className="rounded-lg border border-slate-800 bg-[#111822] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                  <Shuffle className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Variação Procedural de Plantão</span>
+                  {proceduralVariantEnabled && (
+                    <span className="font-mono-tabular text-[11px] text-amber-300">
+                      · VAR-{String(proceduralSeed % 10000).padStart(4, '0')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                  Varia focos secundários, bolsões de fumaça e regime de vento a cada despacho.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {proceduralVariantEnabled && (
+                  <button
+                    type="button"
+                    data-testid="procedural-seed-reroll"
+                    onClick={onRerollProceduralSeed}
+                    title="Sortear nova variação procedural"
+                    className="h-8 px-2 rounded border border-slate-700 bg-[#17202C] hover:border-slate-500 text-slate-300 hover:text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Nova</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="procedural-variation-toggle"
+                  aria-pressed={proceduralVariantEnabled}
+                  onClick={onToggleProceduralVariant}
+                  className={`h-8 px-3 rounded border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    proceduralVariantEnabled
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                      : 'bg-[#17202C] border-slate-700 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {proceduralVariantEnabled ? 'Ativa' : 'Desativada'}
+                </button>
+              </div>
             </div>
 
             {hasUnfilledKia && (
@@ -889,6 +970,47 @@ export const StationScreen: React.FC<StationScreenProps> = ({
                 )}
               </div>
             )}
+
+            {/* Melhorias da Viatura ABT-04 & Estação */}
+            <div className="rounded-lg border border-slate-800 bg-[#111822] p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <Package className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h3 className="font-display text-sm font-bold tracking-wide text-slate-100">
+                    {lockerPlusDef.name}
+                  </h3>
+                  <span className="font-mono-tabular text-[11px] text-amber-300 font-semibold">
+                    {lockerPlusInstalled ? 'Instalado' : `${lockerPlusDef.cost} prestígio`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                  {lockerPlusDef.effectSummary}
+                </p>
+              </div>
+              {lockerPlusInstalled ? (
+                <span
+                  data-testid="upgrade-abt_locker_plus-installed"
+                  className="px-3 py-1.5 rounded border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Ativo na ABT-04</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="upgrade-abt_locker_plus"
+                  disabled={campaign.reputation < lockerPlusDef.cost}
+                  onClick={() => onPurchaseUpgrade('abt_locker_plus')}
+                  className={`px-3 py-1.5 rounded border text-xs font-semibold transition-colors shrink-0 ${
+                    campaign.reputation >= lockerPlusDef.cost
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/80 text-amber-200 cursor-pointer'
+                      : 'bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  Equipar (-{lockerPlusDef.cost} prestígio)
+                </button>
+              )}
+            </div>
 
             {/* Diário de Operações */}
             <div className="rounded-lg border border-slate-800 bg-[#101620] p-3.5">

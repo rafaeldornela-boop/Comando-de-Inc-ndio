@@ -72,12 +72,36 @@ export interface CampaignHumanMetrics {
   treatmentsRequired: number;
 }
 
+export type StationUpgradeId = 'abt_locker_plus';
+
+export interface StationUpgradeDefinition {
+  id: StationUpgradeId;
+  name: string;
+  shortName: string;
+  cost: number;
+  description: string;
+  effectSummary: string;
+}
+
+export const STATION_UPGRADE_CATALOG: Record<StationUpgradeId, StationUpgradeDefinition> = {
+  abt_locker_plus: {
+    id: 'abt_locker_plus',
+    name: 'Armário ABT Expandido (ABT+)',
+    shortName: 'ABT Locker+',
+    cost: 40,
+    description:
+      'Reorganiza os compartimentos laterais da ABT-04 com estoque dobrado de equipamentos extras e tanque de espuma LGE ampliado.',
+    effectSummary: '+1 unidade extra de cada item no armário ABT e tanque LGE de 180 L.',
+  },
+};
+
 export interface CampaignState {
   version?: number;
   day: number;
   reputation: number;
   hardcoreMode: boolean;
   trainingUsedThisCycle: boolean;
+  stationUpgrades?: StationUpgradeId[];
   roster: RosterMember[];
   completedMissions: Record<string, MissionHistoryEntry>;
   humanMetrics?: CampaignHumanMetrics;
@@ -88,6 +112,97 @@ const CAMPAIGN_STORAGE_KEY = 'comando_incendio_campaign_v2';
 const GRADE_ORDER: Record<CommandGrade, number> = { S: 5, A: 4, B: 3, C: 2, F: 1 };
 export const CLASS_CHANGE_REPUTATION_COST = 15;
 
+/**
+ * 4 additional qualified shift/reserve firefighters available for expanded dispatch (up to 8 total).
+ * Kept separate from the 4 core starting roster slots to preserve legacy campaign saves.
+ */
+export const DISPATCH_RESERVE_ROSTER: RosterMember[] = [
+  {
+    id: 'ff_5',
+    number: 5,
+    name: 'Sd. Lucas Nogueira',
+    rank: 'Soldado',
+    callsign: '5 · Lucas',
+    classId: 'combatente',
+    archetype: 'Apoio de Linha Pesada',
+    bio: 'Especialista em ataque combinado e sustentação de linha de mangueira em ocorrências prolongadas.',
+    accentColor: '#60A5FA',
+    specialtyLabel: FIREFIGHTER_CLASSES.combatente.name,
+    preferredSquad: 'alfa',
+    xp: 20,
+    level: 1,
+    skillPoints: 0,
+    perks: ['veteran_hose'],
+    injuryMissionsRemaining: 0,
+    kia: false,
+    missionsCompleted: 0,
+    victimsRescued: 0,
+  },
+  {
+    id: 'ff_6',
+    number: 6,
+    name: 'Cb. Carla Mendes',
+    rank: 'Cabo',
+    callsign: '6 · Carla',
+    classId: 'produtos_perigosos',
+    archetype: 'Especialista HAZMAT & LGE',
+    bio: 'Treinada em contenção de inflamáveis Classe B, aplicação de manta de espuma LGE e leitura multigás.',
+    accentColor: '#A855F7',
+    specialtyLabel: FIREFIGHTER_CLASSES.produtos_perigosos.name,
+    preferredSquad: 'bravo',
+    xp: 25,
+    level: 1,
+    skillPoints: 0,
+    perks: ['haz_detect'],
+    injuryMissionsRemaining: 0,
+    kia: false,
+    missionsCompleted: 0,
+    victimsRescued: 0,
+  },
+  {
+    id: 'ff_7',
+    number: 7,
+    name: 'Sd. Diego Ferreira',
+    rank: 'Soldado',
+    callsign: '7 · Diego',
+    classId: 'busca_salvamento',
+    archetype: 'Resgatista de Altura',
+    bio: 'Atua em varredura térmica e extração de vítimas por escadas e janelas em edificações de múltiplos andares.',
+    accentColor: '#FBBF24',
+    specialtyLabel: FIREFIGHTER_CLASSES.busca_salvamento.name,
+    preferredSquad: 'alfa',
+    xp: 15,
+    level: 1,
+    skillPoints: 0,
+    perks: ['fast_extract'],
+    injuryMissionsRemaining: 0,
+    kia: false,
+    missionsCompleted: 0,
+    victimsRescued: 0,
+  },
+  {
+    id: 'ff_8',
+    number: 8,
+    name: 'Sgt. Renata Souza',
+    rank: 'Sargento',
+    callsign: '8 · Renata',
+    classId: 'salvamento_tecnico',
+    archetype: 'Chefe de Arrombamento',
+    bio: 'Coordena aberturas forçadas, ventilação tática e estabilização estrutural em incêndios de grande porte.',
+    accentColor: '#FB923C',
+    specialtyLabel: FIREFIGHTER_CLASSES.salvamento_tecnico.name,
+    preferredSquad: 'bravo',
+    xp: 35,
+    level: 1,
+    skillPoints: 0,
+    perks: ['rapid_breach'],
+    injuryMissionsRemaining: 0,
+    kia: false,
+    missionsCompleted: 0,
+    victimsRescued: 0,
+  },
+];
+
 export function createInitialCampaignState(): CampaignState {
   return {
     version: 3,
@@ -95,6 +210,7 @@ export function createInitialCampaignState(): CampaignState {
     reputation: 100,
     hardcoreMode: false,
     trainingUsedThisCycle: false,
+    stationUpgrades: [],
     roster: [
       {
         id: 'ff_1',
@@ -253,6 +369,11 @@ export function migrateCampaignState(rawParsed: Partial<CampaignState> | null | 
     reputation: typeof rawParsed.reputation === 'number' ? rawParsed.reputation : fallback.reputation,
     hardcoreMode: Boolean(rawParsed.hardcoreMode),
     trainingUsedThisCycle: Boolean(rawParsed.trainingUsedThisCycle),
+    stationUpgrades: Array.isArray(rawParsed.stationUpgrades)
+      ? rawParsed.stationUpgrades.filter(
+          (u): u is StationUpgradeId => Boolean(STATION_UPGRADE_CATALOG[u as StationUpgradeId]),
+        )
+      : [],
     roster: migratedRoster,
     completedMissions:
       rawParsed.completedMissions && typeof rawParsed.completedMissions === 'object'
@@ -325,6 +446,63 @@ export function toggleCampaignHardcore(campaign: CampaignState): CampaignState {
   const next: CampaignState = {
     ...campaign,
     hardcoreMode: !campaign.hardcoreMode,
+  };
+  saveCampaignState(next);
+  return next;
+}
+
+export function getDispatchCandidateRoster(campaign: CampaignState): RosterMember[] {
+  const coreIds = new Set(campaign.roster.map((m) => m.id));
+  const reserves = DISPATCH_RESERVE_ROSTER.filter((r) => !coreIds.has(r.id)).map((r) => ({
+    ...r,
+    perks: [...r.perks],
+  }));
+  return [...campaign.roster, ...reserves];
+}
+
+export function hasStationUpgrade(
+  campaign: CampaignState | undefined,
+  upgradeId: StationUpgradeId,
+): boolean {
+  return Boolean(campaign?.stationUpgrades?.includes(upgradeId));
+}
+
+export function purchaseStationUpgrade(
+  campaign: CampaignState,
+  upgradeId: StationUpgradeId,
+): CampaignState {
+  const def = STATION_UPGRADE_CATALOG[upgradeId];
+  if (!def) return campaign;
+  if (hasStationUpgrade(campaign, upgradeId)) return campaign;
+  if (campaign.reputation < def.cost) return campaign;
+
+  const next: CampaignState = {
+    ...campaign,
+    reputation: campaign.reputation - def.cost,
+    stationUpgrades: [...(campaign.stationUpgrades ?? []), upgradeId],
+    operationsLog: [
+      `Dia ${campaign.day}: Melhoria adquirida — ${def.name} (-${def.cost} prestígio).`,
+      ...campaign.operationsLog,
+    ].slice(0, 12),
+  };
+  saveCampaignState(next);
+  return next;
+}
+
+export function deductCampaignReputation(
+  campaign: CampaignState,
+  amount: number,
+  reason: string,
+): CampaignState {
+  const safeAmount = Math.max(0, Math.floor(amount));
+  if (safeAmount <= 0) return campaign;
+  const next: CampaignState = {
+    ...campaign,
+    reputation: Math.max(0, campaign.reputation - safeAmount),
+    operationsLog: [
+      `Dia ${campaign.day}: ${reason} (-${safeAmount} prestígio).`,
+      ...campaign.operationsLog,
+    ].slice(0, 12),
   };
   saveCampaignState(next);
   return next;

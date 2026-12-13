@@ -21,6 +21,7 @@ import {
   manhattan,
 } from './map';
 import { ActionMode, Firefighter, GridPos, TacticalGameState } from './types';
+import { FOAM_CONFIG } from './tacticalDepth';
 import {
   canHydrantSupplyTruck,
   getFirefighterHoseLine,
@@ -449,6 +450,8 @@ export function evaluateFirefighterActions(
   const moveTargets = countTargets('move');
   const hoseLineTargets = countTargets('hose_line');
   const hoseTargets = countTargets('hose');
+  const foamTargets = countTargets('foam');
+  const ladderTargets = countTargets('ladder');
   const extTargets = countTargets('extinguisher');
   const protectTargets = countTargets('protect');
   const isolateTargets = countTargets('isolate');
@@ -461,6 +464,9 @@ export function evaluateFirefighterActions(
   const tradeTargets = countTargets('trade');
   const supportTargets = countTargets('support');
 
+  const foamLiters = state.waterSystem.foamLiters ?? FOAM_CONFIG.defaultTankLiters;
+  const foamCharges = Math.floor(foamLiters / FOAM_CONFIG.dischargeLiters);
+
   const hoseDisabledReason =
     baseReason(1) ??
     (!hasEquipment(ff, 'hose')
@@ -468,6 +474,20 @@ export function evaluateFirefighterActions(
       : hoseAttackCheck && !hoseAttackCheck.ok
         ? hoseAttackCheck.reason ?? 'Linha sem abastecimento de água.'
         : null);
+
+  const foamDisabledReason =
+    baseReason(1) ??
+    (foamLiters < FOAM_CONFIG.dischargeLiters
+      ? 'Reserva de Espuma LGE esgotada na ABT-04.'
+      : null);
+
+  const ladderDisabledReason =
+    baseReason(1) ??
+    (ladderTargets === 0
+      ? state.mission.hasSecondFloor
+        ? 'Aproxime-se da viatura ABT-04 ou da varanda do 2º pavimento para usar a escada.'
+        : 'Aproxime-se de uma janela externa fechada para apoiar a escada.'
+      : null);
 
   const extDisabledReason =
     baseReason(1) ??
@@ -545,6 +565,36 @@ export function evaluateFirefighterActions(
       contextRelevant: hoseTargets > 0 || Boolean(activeHoseLine?.status === 'connected'),
       validTargetCount: hoseTargets,
       category: 'combate',
+    },
+    {
+      mode: 'foam',
+      label: `Espuma LGE (${foamCharges})`,
+      shortDescription: `Aplica manta de espuma LGE (-${FOAM_CONFIG.dischargeLiters} L): abafa fogo Classe B/inflamáveis e bloqueia avanço por ${FOAM_CONFIG.blanketTurns} turnos.`,
+      keyHint: 'Y',
+      apCost: 1,
+      costLabel: '1 PA',
+      disabled: Boolean(foamDisabledReason),
+      disabledReason: foamDisabledReason,
+      visible: true,
+      contextRelevant: foamTargets > 0 || state.mission.scenarioType === 'posto' || state.mission.scenarioType === 'industrial',
+      validTargetCount: foamTargets,
+      category: 'combate',
+    },
+    {
+      mode: 'ladder',
+      label: 'Escada',
+      shortDescription: state.mission.hasSecondFloor
+        ? 'Sobe ou desce pela escada estendida da ABT-04 entre a Zona Segura e o 2º pavimento.'
+        : 'Posiciona escada de acesso em janela externa fechada para entrada e ventilação.',
+      keyHint: 'G',
+      apCost: 1,
+      costLabel: '1 PA',
+      disabled: Boolean(ladderDisabledReason),
+      disabledReason: ladderDisabledReason,
+      visible: true,
+      contextRelevant: ladderTargets > 0 || Boolean(state.mission.hasSecondFloor),
+      validTargetCount: ladderTargets,
+      category: 'intervencao',
     },
     {
       mode: 'extinguisher',
@@ -680,7 +730,7 @@ export function evaluateFirefighterActions(
       mode: 'support',
       label: 'Apoio',
       shortDescription: 'Coordena um colega até 3 células concedendo +1 PA neste turno (1x por turno).',
-      keyHint: 'G',
+      keyHint: 'O',
       apCost: 1,
       costLabel: '1 PA',
       disabled: Boolean(supportDisabledReason),

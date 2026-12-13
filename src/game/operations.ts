@@ -1,5 +1,11 @@
-import { applyRosterToMissionFirefighters, CampaignState } from './campaign';
-import { createEquipmentForClass, FIREFIGHTER_CLASSES } from './classes';
+import {
+  applyRosterToMissionFirefighters,
+  CampaignState,
+  getDispatchCandidateRoster,
+  hasStationUpgrade,
+  STATION_UPGRADE_CATALOG,
+} from './campaign';
+import { createEmptyActionMetrics, createEquipmentForClass, FIREFIGHTER_CLASSES } from './classes';
 import { appendTimelineEntry, createInitialCommandState, syncCommandAfterTurn } from './command';
 import { computeFirefighterMaxAp, computeFirefighterOperationalCondition } from './humanFactors';
 import { getEdge, manhattan } from './map';
@@ -83,6 +89,85 @@ export const ABT_LOCKER_INVENTORY: AbtLockerItemSpec[] = [
     description: 'Permite que um segundo bombeiro arme linha de ataque ligada à ABT ou a um hidrante.',
   },
 ];
+
+export const MAX_DISPATCH_CREW = 8;
+export const BASE_FREE_DISPATCH_CREW = 4;
+export const EXTRA_FIREFIGHTER_PRESTIGE_COST = 15;
+export const PRE_SUPPORT_PRESTIGE_COST = 10;
+
+export function getAbtLockerInventory(hasLockerPlus: boolean): AbtLockerItemSpec[] {
+  return ABT_LOCKER_INVENTORY.map((spec) => ({
+    ...spec,
+    quantity: spec.quantity + (hasLockerPlus ? 1 : 0),
+  }));
+}
+
+export interface DispatchCostItem {
+  label: string;
+  cost: number;
+}
+
+export interface DispatchCostBreakdown {
+  totalCost: number;
+  currentReputation: number;
+  remainingReputation: number;
+  affordable: boolean;
+  extraCrewCount: number;
+  preSupportCount: number;
+  includesLockerPlusUpgrade: boolean;
+  items: DispatchCostItem[];
+}
+
+export function computeDispatchPrestigeCost(
+  plan: MissionPreparationPlan,
+  mission: MissionConfig,
+  campaign: CampaignState,
+): DispatchCostBreakdown {
+  const items: DispatchCostItem[] = [];
+  const extraCrewCount = Math.max(0, plan.selectedRosterIds.length - BASE_FREE_DISPATCH_CREW);
+  if (extraCrewCount > 0) {
+    items.push({
+      label: `Guarnição expandida (+${extraCrewCount} militar${extraCrewCount > 1 ? 'es' : ''})`,
+      cost: extraCrewCount * EXTRA_FIREFIGHTER_PRESTIGE_COST,
+    });
+  }
+
+  const initialSupports = buildInitialSupportsForMission(mission);
+  const validPreSupports = plan.preRequestedSupports.filter(
+    (kind) => initialSupports[kind]?.availableInScenario,
+  );
+  if (validPreSupports.length > 0) {
+    items.push({
+      label: `Apoio pré-acionado (${validPreSupports.length})`,
+      cost: validPreSupports.length * PRE_SUPPORT_PRESTIGE_COST,
+    });
+  }
+
+  const includesLockerPlusUpgrade = Boolean(
+    plan.purchaseAbtLockerPlus && !hasStationUpgrade(campaign, 'abt_locker_plus'),
+  );
+  if (includesLockerPlusUpgrade) {
+    items.push({
+      label: STATION_UPGRADE_CATALOG.abt_locker_plus.shortName,
+      cost: STATION_UPGRADE_CATALOG.abt_locker_plus.cost,
+    });
+  }
+
+  const totalCost = items.reduce((sum, item) => sum + item.cost, 0);
+  const currentReputation = campaign.reputation;
+  const remainingReputation = currentReputation - totalCost;
+
+  return {
+    totalCost,
+    currentReputation,
+    remainingReputation,
+    affordable: remainingReputation >= 0,
+    extraCrewCount,
+    preSupportCount: validPreSupports.length,
+    includesLockerPlusUpgrade,
+    items,
+  };
+}
 
 export const SUPPORT_RESOURCE_CATALOG: Record<SupportResourceKind, SupportResourceDefinition> = {
   bombeiros: {
@@ -741,6 +826,7 @@ export function createDefaultPreparationPlan(
 
 export function getRemainingAbtLocker(
   plan: MissionPreparationPlan,
+  hasLockerPlus = false,
 ): Record<EquipmentKind, number> {
   const counts: Record<EquipmentKind, number> = {
     hose: 0,
@@ -752,7 +838,10 @@ export function getRemainingAbtLocker(
     gas_detector: 0,
     scba: 0,
   };
-  for (const spec of ABT_LOCKER_INVENTORY) {
+  const inventory = getAbtLockerInventory(
+    hasLockerPlus || Boolean(plan.purchaseAbtLockerPlus),
+  );
+  for (const spec of inventory) {
     counts[spec.kind] = spec.quantity;
   }
   for (const ffId of plan.selectedRosterIds) {
@@ -792,19 +881,29 @@ export function validatePreparationPlan(
 ): { ok: boolean; errors: string[]; warnings: string[] } {
   const errors: string[] = [];
   const warnings: string[] = [];
+  const candidateRoster = getDispatchCandidateRoster(campaign);
+  const hasLockerPlus =
+    hasStationUpgrade(campaign, 'abt_locker_plus') || Boolean(plan.purchaseAbtLockerPlus);
 
   if (plan.selectedRosterIds.length < 2) {
     errors.push('Selecione pelo menos 2 bombeiros aptos para compor a guarnição.');
   }
-  if (plan.selectedRosterIds.length > 4) {
-    errors.push('A viatura ABT-04 comporta no máximo 4 bombeiros na 1ª resposta.');
+  if (plan.selectedRosterIds.length > MAX_DISPATCH_CREW) {
+    errors.push(`A operação suporta no máximo ${MAX_DISPATCH_CREW} bombeiros no despacho inicial.`);
   }
 
-  const remainingLocker = getRemainingAbtLocker(plan);
-  for (const spec of ABT_LOCKER_INVENTORY) {
+  const remainingLocker = getRemainingAbtLocker(plan, hasLockerPlus);
+  for (const spec of getAbtLockerInventory(hasLockerPlus)) {
     if (remainingLocker[spec.kind] < 0) {
       errors.push(`Estoque insuficiente na ABT-04 para ${spec.shortName}.`);
     }
+  }
+
+  const cost = computeDispatchPrestigeCost(plan, mission, campaign);
+  if (!cost.affordable) {
+    errors.push(
+      `Prestígio insuficiente para este despacho (${cost.totalCost} necessários, ${cost.currentReputation} disponíveis).`,
+    );
   }
 
   let hasHoseCarrier = false;
@@ -812,7 +911,7 @@ export function validatePreparationPlan(
   let hasMedkit = false;
 
   for (const ffId of plan.selectedRosterIds) {
-    const member = campaign.roster.find((r) => r.id === ffId);
+    const member = candidateRoster.find((r) => r.id === ffId);
     if (!member) {
       errors.push(`Bombeiro ${ffId} não encontrado no efetivo da estação.`);
       continue;
@@ -860,6 +959,11 @@ export function validatePreparationPlan(
   if (plan.selectedRosterIds.length < 4) {
     warnings.push(`Despacho reduzido (${plan.selectedRosterIds.length}/4 militares) — menos PA por turno.`);
   }
+  if (plan.selectedRosterIds.length > 4) {
+    warnings.push(
+      `Guarnição ampliada (${plan.selectedRosterIds.length} militares) — mobiliza reserva da Estação 01 (-${cost.extraCrewCount * EXTRA_FIREFIGHTER_PRESTIGE_COST} prestígio).`,
+    );
+  }
 
   return { ok: errors.length === 0, errors, warnings };
 }
@@ -881,11 +985,12 @@ export function applyPreparationPlanToFirefighters(
   baseFirefighters: Firefighter[],
   campaign: CampaignState,
   plan: MissionPreparationPlan,
+  tiles?: TacticalGameState['tiles'],
 ): Firefighter[] {
-  // Build a mission-scoped campaign view with class/squad overrides (without forcing permanent class change unless player used Quartel)
+  const candidateRoster = getDispatchCandidateRoster(campaign);
   const tempCampaign: CampaignState = {
     ...campaign,
-    roster: campaign.roster.map((r) => {
+    roster: candidateRoster.map((r) => {
       const classId = plan.classOverrides[r.id] ?? r.classId;
       const squad = plan.squadOverrides[r.id] ?? r.preferredSquad;
       const classDef = FIREFIGHTER_CLASSES[classId] ?? FIREFIGHTER_CLASSES.combatente;
@@ -898,10 +1003,104 @@ export function applyPreparationPlanToFirefighters(
     }),
   };
 
-  const hydratedAll = applyRosterToMissionFirefighters(baseFirefighters, tempCampaign);
-  const selectedSet = new Set(plan.selectedRosterIds);
-  const chosen = hydratedAll.filter((ff) => selectedSet.has(ff.id));
-  const finalList = chosen.length >= 2 ? chosen : hydratedAll;
+  const hydratedBase = applyRosterToMissionFirefighters(baseFirefighters, tempCampaign);
+  const byId = new Map<string, Firefighter>(hydratedBase.map((ff) => [ff.id, ff]));
+
+  // Find safe-zone / exterior spawn slots for extra reserve firefighters (5..8)
+  const occupiedKeys = new Set(
+    plan.selectedRosterIds
+      .map((id) => byId.get(id))
+      .filter((ff): ff is Firefighter => Boolean(ff))
+      .map((ff) => `${ff.pos.x},${ff.pos.y}`),
+  );
+  const candidateSpawnSpots: GridPos[] = [];
+  if (tiles && tiles.length > 0) {
+    for (let y = tiles.length - 1; y >= 0; y--) {
+      for (let x = 0; x < tiles[y].length; x++) {
+        const t = tiles[y][x];
+        if (t.roomType === 'safe_zone' || t.roomType === 'exterior') {
+          if (t.fire === 0 && !t.rubble && (t.floor ?? 1) === 1) {
+            candidateSpawnSpots.push({ x, y });
+          }
+        }
+      }
+    }
+  }
+  const anchorPos = baseFirefighters[0]?.pos ?? { x: 1, y: 1 };
+  const fallbackOffsets: GridPos[] = [
+    { x: anchorPos.x + 2, y: anchorPos.y },
+    { x: anchorPos.x + 3, y: anchorPos.y },
+    { x: anchorPos.x + 4, y: anchorPos.y },
+    { x: anchorPos.x + 1, y: Math.max(0, anchorPos.y - 1) },
+    { x: anchorPos.x + 2, y: Math.max(0, anchorPos.y - 1) },
+    { x: anchorPos.x, y: Math.max(0, anchorPos.y - 1) },
+  ];
+  for (const fp of fallbackOffsets) {
+    candidateSpawnSpots.push(fp);
+  }
+
+  const pickSpawnPos = (): GridPos => {
+    for (const spot of candidateSpawnSpots) {
+      const key = `${spot.x},${spot.y}`;
+      if (!occupiedKeys.has(key)) {
+        occupiedKeys.add(key);
+        return spot;
+      }
+    }
+    return { ...anchorPos };
+  };
+
+  const selectedUnits: Firefighter[] = [];
+  for (const ffId of plan.selectedRosterIds) {
+    const existing = byId.get(ffId);
+    if (existing) {
+      selectedUnits.push(existing);
+      continue;
+    }
+    const member = tempCampaign.roster.find((r) => r.id === ffId);
+    if (!member) continue;
+    const classDef = FIREFIGHTER_CLASSES[member.classId] ?? FIREFIGHTER_CLASSES.combatente;
+    const hasExtraAp = member.perks.includes('tactical_ap');
+    const isInjured = member.injuryMissionsRemaining > 0;
+    const baseMaxAp = hasExtraAp ? 5 : 4;
+    const finalMaxAp = isInjured ? Math.max(3, baseMaxAp - 1) : baseMaxAp;
+    selectedUnits.push({
+      id: member.id,
+      number: member.number,
+      name: member.name,
+      rank: member.rank,
+      callsign: member.callsign,
+      classId: classDef.id,
+      archetype: member.archetype,
+      bio: member.bio,
+      specialty: classDef.specialty,
+      specialtyLabel: classDef.name,
+      specialtyDesc: classDef.description,
+      accentColor: member.accentColor,
+      squad: member.preferredSquad,
+      xp: member.xp,
+      level: member.level,
+      perks: [...member.perks],
+      pos: pickSpawnPos(),
+      ap: finalMaxAp,
+      maxAp: finalMaxAp,
+      health: isInjured ? 70 : 100,
+      air: 100,
+      heat: 0,
+      exhaustion: 0,
+      smokeExposure: 0,
+      carryTurns: 0,
+      escortingVictimId: null,
+      status: isInjured ? 'injured' : 'operational',
+      carryingId: null,
+      carryingKind: null,
+      usedSupportThisTurn: false,
+      equipment: createEquipmentForClass(classDef.id, member.number, member.perks),
+      actionMetrics: createEmptyActionMetrics(),
+    });
+  }
+
+  const finalList = selectedUnits.length >= 2 ? selectedUnits : hydratedBase;
 
   return finalList.map((ff) => {
     const extraKind = plan.extraEquipmentByFf[ff.id];

@@ -26,6 +26,7 @@ import {
   OutcomeClassification,
   TacticalGameState,
 } from './types';
+import { createInitialWindForMission, FOAM_CONFIG } from './tacticalDepth';
 import { recomputeVisibility } from './visibility';
 import { createInitialWaterSystem, simulateWaterSystemTurn, WATER_CONFIG } from './water';
 
@@ -82,10 +83,11 @@ export function createInitialMissionState(
   campaign?: CampaignState,
   preparationPlan?: MissionPreparationPlan,
 ): TacticalGameState {
+  const tiles = blueprint.createTiles();
   const rawFirefighters = blueprint.createFirefighters();
   const hydrated =
     campaign && preparationPlan
-      ? applyPreparationPlanToFirefighters(rawFirefighters, campaign, preparationPlan)
+      ? applyPreparationPlanToFirefighters(rawFirefighters, campaign, preparationPlan, tiles)
       : campaign
         ? applyRosterToMissionFirefighters(rawFirefighters, campaign)
         : rawFirefighters;
@@ -100,10 +102,18 @@ export function createInitialMissionState(
 
   const abtWaterLiters =
     blueprint.config.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters;
+  const hasLockerPlus = Boolean(
+    campaign?.stationUpgrades?.includes('abt_locker_plus') ||
+      preparationPlan?.purchaseAbtLockerPlus,
+  );
+  const foamCapacity = hasLockerPlus
+    ? FOAM_CONFIG.expandedTankLiters
+    : FOAM_CONFIG.defaultTankLiters;
   const waterSystem = createInitialWaterSystem(
     blueprint.config.hydrants ?? [],
     blueprint.config.truckInitialPos ?? WATER_CONFIG.defaultTruckPos,
     abtWaterLiters,
+    foamCapacity,
   );
   const operations = createInitialOperationsState(
     blueprint.config,
@@ -120,7 +130,7 @@ export function createInitialMissionState(
     rngState: blueprint.config.seed,
     width: blueprint.config.width,
     height: blueprint.config.height,
-    tiles: blueprint.createTiles(),
+    tiles,
     edges: blueprint.createEdges(),
     firefighters,
     pois: hydrateMissionPois(blueprint.createPois()),
@@ -136,6 +146,7 @@ export function createInitialMissionState(
     fieldAlert: null,
     hardcoreMode: campaign?.hardcoreMode ?? false,
     waterSystem,
+    wind: createInitialWindForMission(blueprint.config),
     operations,
     lastTurnEvents: [],
     actionLog: [

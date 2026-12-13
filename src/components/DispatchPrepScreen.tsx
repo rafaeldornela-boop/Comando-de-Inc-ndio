@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Award,
   Check,
   Clock,
   Droplets,
@@ -15,19 +16,29 @@ import {
   Truck,
   Users,
 } from 'lucide-react';
-import { CampaignState } from '../game/campaign';
+import {
+  CampaignState,
+  getDispatchCandidateRoster,
+  hasStationUpgrade,
+  STATION_UPGRADE_CATALOG,
+} from '../game/campaign';
 import { createEquipmentForClass, FIREFIGHTER_CLASSES, FIREFIGHTER_CLASS_LIST } from '../game/classes';
 import {
-  ABT_LOCKER_INVENTORY,
   buildInitialSupportsForMission,
   canAssignExtraEquipmentToMember,
+  computeDispatchPrestigeCost,
   createDefaultPreparationPlan,
+  EXTRA_FIREFIGHTER_PRESTIGE_COST,
+  getAbtLockerInventory,
   getDispatchReportForMission,
   getRemainingAbtLocker,
+  MAX_DISPATCH_CREW,
+  PRE_SUPPORT_PRESTIGE_COST,
   SUPPORT_RESOURCE_CATALOG,
   SUPPORT_RESOURCE_ORDER,
   validatePreparationPlan,
 } from '../game/operations';
+import { FOAM_CONFIG } from '../game/tacticalDepth';
 import {
   EquipmentKind,
   FirefighterClassId,
@@ -41,6 +52,7 @@ import { WATER_CONFIG } from '../game/water';
 interface DispatchPrepScreenProps {
   mission: MissionConfig;
   campaign: CampaignState;
+  proceduralSeed?: number;
   onStartOperation: (plan: MissionPreparationPlan) => void;
   onBackToStation: () => void;
 }
@@ -48,17 +60,31 @@ interface DispatchPrepScreenProps {
 export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
   mission,
   campaign,
+  proceduralSeed,
   onStartOperation,
   onBackToStation,
 }) => {
   const [mobileTab, setMobileTab] = useState<'dispatch' | 'prep'>('dispatch');
-  const [plan, setPlan] = useState<MissionPreparationPlan>(() =>
-    createDefaultPreparationPlan(mission, campaign),
-  );
+  const [plan, setPlan] = useState<MissionPreparationPlan>(() => ({
+    ...createDefaultPreparationPlan(mission, campaign),
+    proceduralSeed,
+  }));
+
+  const candidateRoster = useMemo(() => getDispatchCandidateRoster(campaign), [campaign]);
+  const ownsLockerPlus = hasStationUpgrade(campaign, 'abt_locker_plus');
+  const hasLockerPlus = ownsLockerPlus || Boolean(plan.purchaseAbtLockerPlus);
+  const lockerInventory = useMemo(() => getAbtLockerInventory(hasLockerPlus), [hasLockerPlus]);
 
   const dispatch = useMemo(() => getDispatchReportForMission(mission), [mission]);
   const scenarioSupports = useMemo(() => buildInitialSupportsForMission(mission), [mission]);
-  const remainingLocker = useMemo(() => getRemainingAbtLocker(plan), [plan]);
+  const remainingLocker = useMemo(
+    () => getRemainingAbtLocker(plan, hasLockerPlus),
+    [plan, hasLockerPlus],
+  );
+  const costBreakdown = useMemo(
+    () => computeDispatchPrestigeCost(plan, mission, campaign),
+    [plan, mission, campaign],
+  );
   const validation = useMemo(
     () => validatePreparationPlan(plan, mission, campaign),
     [plan, mission, campaign],
@@ -66,9 +92,13 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
 
   const abtWaterLiters =
     mission.truckWaterCapacityLiters ?? WATER_CONFIG.truckInitialWaterLiters;
+  const foamCapacityLiters = hasLockerPlus
+    ? FOAM_CONFIG.expandedTankLiters
+    : FOAM_CONFIG.defaultTankLiters;
   const hydrantCount = mission.hydrants?.length ?? 0;
 
   const toggleRosterMember = (ffId: string) => {
+    const member = candidateRoster.find((r) => r.id === ffId);
     setPlan((prev) => {
       const exists = prev.selectedRosterIds.includes(ffId);
       if (exists) {
@@ -79,16 +109,28 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
           extraEquipmentByFf: { ...prev.extraEquipmentByFf, [ffId]: null },
         };
       }
-      if (prev.selectedRosterIds.length >= 4) return prev;
+      if (prev.selectedRosterIds.length >= MAX_DISPATCH_CREW) return prev;
       return {
         ...prev,
         selectedRosterIds: [...prev.selectedRosterIds, ffId],
+        classOverrides: {
+          ...prev.classOverrides,
+          [ffId]: prev.classOverrides[ffId] ?? member?.classId ?? 'combatente',
+        },
+        squadOverrides: {
+          ...prev.squadOverrides,
+          [ffId]: prev.squadOverrides[ffId] ?? member?.preferredSquad ?? 'alfa',
+        },
+        extraEquipmentByFf: {
+          ...prev.extraEquipmentByFf,
+          [ffId]: prev.extraEquipmentByFf[ffId] ?? null,
+        },
       };
     });
   };
 
   const handleClassChange = (ffId: string, classId: FirefighterClassId) => {
-    const member = campaign.roster.find((r) => r.id === ffId);
+    const member = candidateRoster.find((r) => r.id === ffId);
     setPlan((prev) => {
       const currentExtra = prev.extraEquipmentByFf[ffId];
       let nextExtra = currentExtra ?? null;
@@ -136,6 +178,14 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
     });
   };
 
+  const togglePurchaseLockerPlus = () => {
+    if (ownsLockerPlus) return;
+    setPlan((prev) => ({
+      ...prev,
+      purchaseAbtLockerPlus: !prev.purchaseAbtLockerPlus,
+    }));
+  };
+
   return (
     <div
       data-testid="dispatch-prep-screen"
@@ -169,15 +219,31 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
 
         <div className="flex items-center gap-2.5 shrink-0">
           <div className="hidden md:flex items-center gap-2 text-xs text-slate-400 font-mono-tabular mr-1">
-            <span>{plan.selectedRosterIds.length}/4 militares</span>
+            <span>
+              {plan.selectedRosterIds.length}/{MAX_DISPATCH_CREW} militares
+            </span>
             <span aria-hidden="true">·</span>
-            <span>ABT {abtWaterLiters} L</span>
+            <span>ABT {abtWaterLiters} L · LGE {foamCapacityLiters} L</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                !costBreakdown.affordable
+                  ? 'text-red-400 font-bold'
+                  : costBreakdown.totalCost > 0
+                    ? 'text-amber-300 font-bold'
+                    : 'text-emerald-300 font-semibold'
+              }
+            >
+              {costBreakdown.totalCost > 0
+                ? `-${costBreakdown.totalCost} prestígio`
+                : 'Despacho padrão (0)'}
+            </span>
           </div>
           <button
             type="button"
             data-testid="dispatch-start-op-btn"
             disabled={!validation.ok}
-            onClick={() => onStartOperation(plan)}
+            onClick={() => onStartOperation({ ...plan, proceduralSeed })}
             className={`px-4 sm:px-5 py-2.5 rounded-md font-display text-base sm:text-lg font-bold tracking-wide flex items-center gap-2 transition-colors whitespace-nowrap min-h-[44px] ${
               validation.ok
                 ? 'bg-[#E5482E] hover:bg-[#DC3A20] text-white cursor-pointer'
@@ -383,8 +449,8 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
                           {unavailable
                             ? 'Indisp.'
                             : selected
-                              ? `Acionado · ${def.etaTurns}T`
-                              : `ETA ${def.etaTurns}T`}
+                              ? `Acionado · ${def.etaTurns}T (-${PRE_SUPPORT_PRESTIGE_COST})`
+                              : `ETA ${def.etaTurns}T · -${PRE_SUPPORT_PRESTIGE_COST}`}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-400 mt-1 leading-snug">
@@ -404,20 +470,102 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
               mobileTab === 'prep' ? 'block' : 'hidden lg:block'
             }`}
           >
-            {/* ABT-04 Physical Locker Reserve */}
+            {/* Live Prestige Cost Preview & Dispatch Budget */}
+            <div
+              data-testid="dispatch-prestige-cost"
+              className={`rounded-lg border p-3.5 sm:p-4 space-y-2 ${
+                costBreakdown.affordable
+                  ? 'bg-[#111822] border-slate-800'
+                  : 'bg-red-950/30 border-red-500/70'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                  <Award className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Prévia de Custo em Prestígio</span>
+                </div>
+                <div className="flex items-center gap-2 font-mono-tabular text-xs">
+                  <span className="text-slate-400">
+                    Saldo: <strong className="text-slate-100">{costBreakdown.currentReputation}</strong>
+                  </span>
+                  <span aria-hidden="true" className="text-slate-700">·</span>
+                  <span
+                    data-testid="dispatch-cost-total"
+                    className={
+                      costBreakdown.totalCost > 0
+                        ? 'text-amber-300 font-bold'
+                        : 'text-emerald-300 font-semibold'
+                    }
+                  >
+                    Custo: -{costBreakdown.totalCost}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-700">·</span>
+                  <span
+                    data-testid="dispatch-cost-remaining"
+                    className={
+                      costBreakdown.affordable
+                        ? 'text-sky-300 font-bold'
+                        : 'text-red-400 font-bold'
+                    }
+                  >
+                    Restante: {costBreakdown.remainingReputation}
+                  </span>
+                </div>
+              </div>
+
+              {costBreakdown.items.length > 0 ? (
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-300 font-mono-tabular pt-1 border-t border-slate-800/80">
+                  {costBreakdown.items.map((item, idx) => (
+                    <span key={idx}>
+                      {item.label}: <strong className="text-amber-300">-{item.cost}</strong>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400">
+                  Guarnição titular (até 4 militares) sem custo extra. Escale reservas (+{EXTRA_FIREFIGHTER_PRESTIGE_COST} cada), apoios antecipados (+{PRE_SUPPORT_PRESTIGE_COST}) ou amplie o armário ABT+.
+                </p>
+              )}
+            </div>
+
+            {/* ABT-04 Physical Locker Reserve & abt_locker_plus Upgrade */}
             <div className="bg-[#111822] border border-slate-800 rounded-lg p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                   <Package className="w-3.5 h-3.5 text-amber-400" />
                   <span>Compartimentos da Viatura ABT-04 (Estoque Reserva)</span>
                 </div>
-                <span className="text-[11px] text-slate-400">
-                  Máx. 1 equipamento extra da ABT por militar
-                </span>
+                <div className="flex items-center gap-2">
+                  {ownsLockerPlus ? (
+                    <span
+                      data-testid="dispatch-locker-plus-active"
+                      className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>ABT+ Instalado (+1 estoque · 180 L LGE)</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="dispatch-locker-plus-toggle"
+                      aria-pressed={Boolean(plan.purchaseAbtLockerPlus)}
+                      onClick={togglePurchaseLockerPlus}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        plan.purchaseAbtLockerPlus
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-[#17202C] border-slate-700 text-slate-300 hover:border-amber-400/70'
+                      }`}
+                    >
+                      {plan.purchaseAbtLockerPlus
+                        ? `ABT+ Selecionado (-${STATION_UPGRADE_CATALOG.abt_locker_plus.cost})`
+                        : `Ativar Estoque Extra ABT+ (-${STATION_UPGRADE_CATALOG.abt_locker_plus.cost})`}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                {ABT_LOCKER_INVENTORY.map((item) => {
+                {lockerInventory.map((item) => {
                   const left = remainingLocker[item.kind];
                   return (
                     <div
@@ -465,9 +613,16 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
               </div>
             )}
 
-            {/* Squad Member Preparation Cards */}
+            {/* Squad Member Preparation Cards (Up to 8 firefighters: 4 Titulares + 4 Reserva) */}
             <div className="space-y-3">
-              {campaign.roster.map((member) => {
+              <div className="flex items-center justify-between text-xs text-slate-400 px-0.5">
+                <span className="font-semibold text-slate-200">
+                  Efetivo Disponível ({plan.selectedRosterIds.length}/{MAX_DISPATCH_CREW} escalados)
+                </span>
+                <span>4 titulares inclusos · reservas +15 prestígio cada</span>
+              </div>
+              {candidateRoster.map((member) => {
+                const isReserve = member.number > 4;
                 const isSelected = plan.selectedRosterIds.includes(member.id);
                 const chosenClassId = plan.classOverrides[member.id] ?? member.classId;
                 const chosenClass = FIREFIGHTER_CLASSES[chosenClassId];
@@ -508,6 +663,11 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
                           <span className="font-mono-tabular text-xs text-slate-400">
                             Nv. {member.level}
                           </span>
+                          {isReserve && (
+                            <span className="font-mono-tabular text-[10px] font-semibold text-amber-300">
+                              · Reserva (+{EXTRA_FIREFIGHTER_PRESTIGE_COST})
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-400 mt-1">
                           {member.archetype}
@@ -643,7 +803,7 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
                             className="w-full px-2.5 py-2 rounded-md bg-[#0D131C] border border-slate-700 text-slate-100 text-xs font-medium focus:outline-none focus:border-amber-400 cursor-pointer"
                           >
                             <option value="">Nenhum item extra</option>
-                            {ABT_LOCKER_INVENTORY.map((item) => {
+                            {lockerInventory.map((item) => {
                               const isCurrent = chosenExtra === item.kind;
                               const stockLeft = remainingLocker[item.kind] + (isCurrent ? 1 : 0);
                               const compat = canAssignExtraEquipmentToMember(
@@ -667,7 +827,7 @@ export const DispatchPrepScreen: React.FC<DispatchPrepScreenProps> = ({
                           </select>
                           <p className="text-[11px] text-slate-400 leading-snug">
                             {chosenExtra
-                              ? ABT_LOCKER_INVENTORY.find((i) => i.kind === chosenExtra)?.description
+                              ? lockerInventory.find((i) => i.kind === chosenExtra)?.description
                               : 'Retire um item reserva da ABT para cobrir lacunas da equipe.'}
                           </p>
                         </div>
