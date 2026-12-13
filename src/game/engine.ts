@@ -26,6 +26,7 @@ import {
   OutcomeClassification,
   TacticalGameState,
 } from './types';
+import { appendReplayFrame, buildReplayMapMeta, captureReplayFrame } from './replay';
 import { createInitialWindForMission, FOAM_CONFIG } from './tacticalDepth';
 import { recomputeVisibility } from './visibility';
 import { createInitialWaterSystem, simulateWaterSystemTurn, WATER_CONFIG } from './water';
@@ -156,7 +157,12 @@ export function createInitialMissionState(
     outcome: null,
   };
 
-  return recomputeVisibility(base);
+  const visibleBase = recomputeVisibility(base);
+  const initialFrame = captureReplayFrame(visibleBase, 'Turno 01 · Chegada');
+  return {
+    ...visibleBase,
+    replayFrames: [initialFrame],
+  };
 }
 
 export function selectFirefighter(state: TacticalGameState, ffId: string): TacticalGameState {
@@ -359,6 +365,24 @@ export function buildOutcomeSnapshot(
     };
   }
 
+  const finalLabel =
+    result === 'victory'
+      ? `Turno ${String(state.turn).padStart(2, '0')} · Vitória`
+      : `Turno ${String(state.turn).padStart(2, '0')} · Encerramento`;
+  const finalFrame = captureReplayFrame(state, finalLabel);
+  const existingFrames = state.replayFrames ?? [];
+  const lastFrame = existingFrames[existingFrames.length - 1];
+  const shouldReplaceFinal =
+    lastFrame &&
+    lastFrame.turn === finalFrame.turn &&
+    lastFrame.activeFires === finalFrame.activeFires &&
+    lastFrame.victimsRescued === finalFrame.victimsRescued &&
+    lastFrame.victimsLost === finalFrame.victimsLost &&
+    lastFrame.structuralIntegrityPct === finalFrame.structuralIntegrityPct;
+  const replayFrames = shouldReplaceFinal
+    ? [...existingFrames.slice(0, -1), finalFrame]
+    : appendReplayFrame(existingFrames, finalFrame);
+
   return {
     result,
     reason,
@@ -387,6 +411,8 @@ export function buildOutcomeSnapshot(
     traceabilityReport: buildTraceabilityReport(state),
     commandEvaluation: buildPostOperationCommandEvaluation(state, result, reason),
     decisionsSummary,
+    replayFrames,
+    replayMapMeta: buildReplayMapMeta(state),
   };
 }
 
@@ -491,7 +517,13 @@ export function endPlayerTurn(state: TacticalGameState): TacticalGameState {
   next = advanceOperationsTurn(next, allEvents);
   // 5. Recompute visibility & progressive reconnaissance against updated smoke/walls/doors
   next = recomputeVisibility(next);
-  // 6. Evaluate mission win/loss outcome
+  // 6. Record tactical replay frame for the new turn
+  const turnFrame = captureReplayFrame(next, undefined, allEvents);
+  next = {
+    ...next,
+    replayFrames: appendReplayFrame(state.replayFrames, turnFrame),
+  };
+  // 7. Evaluate mission win/loss outcome
   next = evaluateMissionOutcome(next);
   return next;
 }

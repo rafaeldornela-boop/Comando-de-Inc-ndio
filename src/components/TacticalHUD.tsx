@@ -24,11 +24,13 @@ import {
   RefreshCw,
   RotateCcw,
   Scan,
+  Settings,
   Shield,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Truck,
+  Undo2,
   Unlink2,
   UserPlus,
   Users,
@@ -236,6 +238,10 @@ export const TacticalTopBar: React.FC<{
   tutorialActive: boolean;
   qualityPreference: GraphicsQualityPreference;
   activeQualityTier: GraphicsQualityTier;
+  canUndo: boolean;
+  undoCount: number;
+  onUndo: () => void;
+  onOpenSettings: () => void;
   onChangeAudioSettings: (next: AudioSettings) => void;
   onChangeVisualOptions: (next: SceneVisualOptions) => void;
   onChangeQualityPreference: (pref: GraphicsQualityPreference) => void;
@@ -258,6 +264,10 @@ export const TacticalTopBar: React.FC<{
   tutorialActive,
   qualityPreference,
   activeQualityTier,
+  canUndo,
+  undoCount,
+  onUndo,
+  onOpenSettings,
   onChangeAudioSettings,
   onChangeVisualOptions,
   onChangeQualityPreference,
@@ -492,6 +502,35 @@ export const TacticalTopBar: React.FC<{
 
       {/* Zone 3: Tactical Controls (Compact 44px trio on mobile <md, full bar on tablet/desktop md:) */}
       <div className="flex items-center gap-1.5 sm:gap-1 shrink-0">
+        {/* Undo Last Action [Ctrl+Z] */}
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="undo-action-btn"
+          disabled={!canUndo || isTurnAnimating}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onUndo();
+          }}
+          aria-label="Desfazer última ação (Ctrl+Z)"
+          title={
+            canUndo
+              ? `Desfazer última ação [Ctrl+Z] (${undoCount} no histórico do turno)`
+              : 'Nenhuma ação para desfazer neste turno [Ctrl+Z]'
+          }
+          className={`hidden sm:flex h-9 px-2 rounded-md border text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap ${
+            canUndo && !isTurnAnimating
+              ? 'bg-[#17202C] border-slate-600 text-slate-100 hover:text-white hover:border-sky-400 cursor-pointer'
+              : 'bg-[#121821] border-slate-800 text-slate-600 cursor-not-allowed'
+          }`}
+        >
+          <Undo2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden 2xl:inline">Desfazer</span>
+          {undoCount > 0 && (
+            <span className="font-mono-tabular text-[11px] text-sky-300">{undoCount}</span>
+          )}
+        </button>
+
         {/* Top Bar Tactical Threat Overlay Toggle */}
         <button
           type="button"
@@ -879,16 +918,46 @@ export const TacticalTopBar: React.FC<{
 
             <button
               type="button"
+              disabled={!canUndo || isTurnAnimating}
+              onClick={() => {
+                setUtilityMenuOpen(false);
+                onUndo();
+              }}
+              className={`min-h-[44px] px-2.5 py-2 rounded-md border text-xs font-semibold flex items-center gap-2 ${
+                canUndo && !isTurnAnimating
+                  ? 'border-slate-700/80 bg-[#17202C] text-slate-200 cursor-pointer'
+                  : 'border-slate-800 bg-[#121821] text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <Undo2 className="w-4 h-4 text-sky-300 shrink-0" />
+              <span className="truncate">Desfazer{undoCount > 0 ? ` (${undoCount})` : ''}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setUtilityMenuOpen(false);
                 onRestart();
               }}
-              className="col-span-2 min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[44px] px-2.5 py-2 rounded-md border border-slate-700/80 bg-[#17202C] text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
             >
               <RotateCcw className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>Reiniciar Ocorrência</span>
+              <span className="truncate">Reiniciar</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="topbar-open-settings-btn"
+            onClick={() => {
+              setUtilityMenuOpen(false);
+              onOpenSettings();
+            }}
+            className="w-full min-h-[40px] md:min-h-[34px] px-3 py-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 hover:bg-sky-500/25 text-sky-100 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            <span>Configurações Completas...</span>
+          </button>
 
           {/* Adaptive Graphics Quality Selector */}
           <div className="pt-1 md:pt-0 space-y-1.5">
@@ -1052,6 +1121,7 @@ export const TacticalOverlays: React.FC<{
   onUpdateOrder: (orderId: string, kind: OperationalOrderKind, targetPos?: GridPos) => void;
   onCancelOrder: (orderId: string) => void;
   onExecuteOrderStep: (orderId: string) => void;
+  onExecuteOrdersBatch: () => void;
 }> = ({
   state,
   isTurnAnimating,
@@ -1076,6 +1146,7 @@ export const TacticalOverlays: React.FC<{
   onUpdateOrder,
   onCancelOrder,
   onExecuteOrderStep,
+  onExecuteOrdersBatch,
 }) => {
   const selectedFf = getSelectedFirefighter(state) ?? state.firefighters[0];
   const inspectedTileObj = state.inspectedTile
@@ -1648,6 +1719,7 @@ export const TacticalOverlays: React.FC<{
               onUpdateOrder={onUpdateOrder}
               onCancelOrder={onCancelOrder}
               onExecuteOrderStep={onExecuteOrderStep}
+              onExecuteOrdersBatch={onExecuteOrdersBatch}
             />
           )}
           </div>

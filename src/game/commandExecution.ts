@@ -512,3 +512,113 @@ export function executeOperationalOrderStep(
 
   return markOrderBlocked(state, order, 'Ordem não pôde ser executada nas condições atuais.');
 }
+
+export interface BatchOrderStepDetail {
+  orderId: string;
+  callsign: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface BatchOrderExecutionResult {
+  state: TacticalGameState;
+  ok: boolean;
+  executedCount: number;
+  blockedCount: number;
+  steps: BatchOrderStepDetail[];
+  message: string;
+  fxPos?: GridPos;
+}
+
+/**
+ * Returns all currently active orders (pending or in_progress) eligible for batch step execution.
+ */
+export function getExecutableActiveOrders(state: TacticalGameState): OperationalOrder[] {
+  const cmd = ensureCommandState(state);
+  return cmd.orders.filter(
+    (o) =>
+      (o.status === 'pending' || o.status === 'in_progress') &&
+      o.kind !== 'aguardar',
+  );
+}
+
+/**
+ * Executes 1 concrete, rule-validated step for each active operational order in sequence ("lote").
+ * Strictly obeys AP, equipment, water, obstacles, and stops immediately if the mission concludes.
+ */
+export function executeActiveOperationalOrdersBatch(
+  state: TacticalGameState,
+): BatchOrderExecutionResult {
+  if (!state.operations) {
+    return {
+      state,
+      ok: false,
+      executedCount: 0,
+      blockedCount: 0,
+      steps: [],
+      message: 'Central de comando indisponível.',
+    };
+  }
+
+  const activeOrders = getExecutableActiveOrders(state);
+  if (activeOrders.length === 0) {
+    return {
+      state,
+      ok: false,
+      executedCount: 0,
+      blockedCount: 0,
+      steps: [],
+      message: 'Nenhuma ordem ativa disponível para execução em lote.',
+    };
+  }
+
+  let current = state;
+  let executedCount = 0;
+  let blockedCount = 0;
+  let lastFxPos: GridPos | undefined;
+  const steps: BatchOrderStepDetail[] = [];
+
+  for (const order of activeOrders) {
+    if (current.phase !== 'playing') break;
+    // Re-check latest status in case an earlier step already completed or cancelled it
+    const latest = current.operations?.command?.orders.find((o) => o.id === order.id);
+    if (!latest || (latest.status !== 'pending' && latest.status !== 'in_progress')) {
+      continue;
+    }
+
+    const res = executeOperationalOrderStep(current, latest.id);
+    current = res.state;
+    steps.push({
+      orderId: latest.id,
+      callsign: latest.assigneeCallsign,
+      ok: res.ok,
+      message: res.message,
+    });
+    if (res.ok) {
+      executedCount += 1;
+      if (res.fxPos) lastFxPos = res.fxPos;
+    } else {
+      blockedCount += 1;
+    }
+  }
+
+  let message: string;
+  if (executedCount > 0 && blockedCount > 0) {
+    message = `Lote executado: ${executedCount} ordem(ns) avançaram, ${blockedCount} impedida(s).`;
+  } else if (executedCount > 0) {
+    message = `Lote executado: ${executedCount} ordem(ns) ativa(s) avançaram com sucesso.`;
+  } else {
+    message = `Nenhuma ordem pôde avançar no lote (${blockedCount} impedida(s)).`;
+  }
+
+  return {
+    state: current,
+    ok: executedCount > 0,
+    executedCount,
+    blockedCount,
+    steps,
+    message,
+    fxPos: lastFxPos,
+  };
+}
+

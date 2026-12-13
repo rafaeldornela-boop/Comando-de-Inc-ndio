@@ -10,6 +10,7 @@ import {
   Droplets,
   Edit3,
   Eye,
+  FastForward,
   Play,
   Radio,
   Shield,
@@ -28,6 +29,7 @@ import {
   PRIORITY_LIST,
   TIMELINE_CATEGORY_LABEL,
 } from '../game/command';
+import { getExecutableActiveOrders } from '../game/commandExecution';
 import { getRoomById } from '../game/map';
 import { SUPPORT_RESOURCE_CATALOG, SUPPORT_RESOURCE_ORDER } from '../game/operations';
 import {
@@ -88,6 +90,7 @@ export const CommandCenterDrawer: React.FC<{
   onUpdateOrder: (orderId: string, kind: OperationalOrderKind, targetPos?: GridPos) => void;
   onCancelOrder: (orderId: string) => void;
   onExecuteOrderStep: (orderId: string) => void;
+  onExecuteOrdersBatch: () => void;
 }> = ({
   state,
   isTurnAnimating,
@@ -101,10 +104,15 @@ export const CommandCenterDrawer: React.FC<{
   onUpdateOrder,
   onCancelOrder,
   onExecuteOrderStep,
+  onExecuteOrdersBatch,
 }) => {
   const commandSummary = useMemo(() => getCommandCenterSummary(state), [state]);
   const awareness = useMemo(() => buildSituationalAwarenessSnapshot(state), [state]);
   const cmdState = useMemo(() => ensureCommandState(state), [state]);
+  const executableOrdersCount = useMemo(
+    () => getExecutableActiveOrders(state).length,
+    [state],
+  );
 
   const [orderScope, setOrderScope] = useState<OrderScope>('individual');
   const [orderKind, setOrderKind] = useState<OperationalOrderKind>('resgatar_vitima');
@@ -430,6 +438,20 @@ export const CommandCenterDrawer: React.FC<{
               )}
             </div>
 
+            {/* Quick Batch Orders Execution when active orders are ready */}
+            {executableOrdersCount > 0 && (
+              <button
+                type="button"
+                data-testid="command-exec-orders-batch-btn"
+                disabled={isTurnAnimating}
+                onClick={onExecuteOrdersBatch}
+                className="w-full min-h-[42px] md:min-h-[36px] px-3 py-2 rounded-md border border-emerald-400/75 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FastForward className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span>Executar ordens ativas (lote · {executableOrdersCount})</span>
+              </button>
+            )}
+
             {/* Crew Operational Board */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -606,6 +628,26 @@ export const CommandCenterDrawer: React.FC<{
                       : ' para Toda Guarnição'}
               </button>
             </div>
+
+            {/* Batch Execution Button */}
+            <button
+              type="button"
+              data-testid="exec-orders-batch-btn"
+              disabled={isTurnAnimating || executableOrdersCount === 0}
+              onClick={onExecuteOrdersBatch}
+              title="Executa 1 passo simultâneo para cada ordem ativa cuja guarnição ainda tenha PA"
+              className={`w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-md border text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                executableOrdersCount > 0 && !isTurnAnimating
+                  ? 'border-emerald-400/80 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 cursor-pointer'
+                  : 'border-slate-800 bg-[#0D131C] text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <FastForward className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Executar ordens ativas (lote)
+                {executableOrdersCount > 0 ? ` · ${executableOrdersCount}` : ''}
+              </span>
+            </button>
 
             {/* Issued Orders List */}
             <div className="space-y-2">

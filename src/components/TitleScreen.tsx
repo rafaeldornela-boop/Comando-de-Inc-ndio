@@ -1,5 +1,6 @@
 import React from 'react';
-import { GraduationCap } from 'lucide-react';
+import { GraduationCap, Play, Settings } from 'lucide-react';
+import { SavedMissionAutosave } from '../game/ergonomics';
 import { MISSIONS } from '../game/missions';
 import { SavedRecord } from '../game/storage';
 import { TUTORIAL_STEPS, TutorialProgress } from '../game/tutorial';
@@ -11,10 +12,13 @@ interface TitleScreenProps {
   victimCount: number;
   campaignDay: number;
   tutorialProgress: TutorialProgress;
+  activeAutosave: SavedMissionAutosave | null;
   onStart: () => void;
+  onResumeMission: () => void;
   onStartGuided: () => void;
   onOpenStation: () => void;
   onOpenTrainingCenter: () => void;
+  onOpenSettings: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -23,10 +27,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   victimCount,
   campaignDay,
   tutorialProgress,
+  activeAutosave,
   onStart,
+  onResumeMission,
   onStartGuided,
   onOpenStation,
   onOpenTrainingCenter,
+  onOpenSettings,
 }) => {
   const completedTutorialSteps = tutorialProgress.completedStepIds.length;
   const tutorialInProgress =
@@ -128,8 +135,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             )}
           </div>
 
-          {/* Primary Actions: Start / Guided Operation + Quartel + Training Center */}
+          {/* Primary Actions: Resume Autosave + Start + Quartel + Training Center + Settings */}
           <div className="flex flex-col gap-2.5">
+            {activeAutosave && (
+              <button
+                type="button"
+                data-testid="resume-mission-btn"
+                onClick={onResumeMission}
+                className="w-full px-4 py-3 rounded-lg bg-[#112A24] hover:bg-[#173A31] active:scale-[0.99] border border-emerald-400/75 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="font-display text-lg font-bold tracking-wide text-emerald-200 flex items-center gap-2">
+                    <Play className="w-4 h-4 fill-emerald-300 text-emerald-300 shrink-0" />
+                    <span>Retomar Missão</span>
+                  </div>
+                  <div className="text-xs text-emerald-100/80 truncate mt-0.5 font-mono-tabular">
+                    {activeAutosave.occurrenceCode} · {activeAutosave.missionTitle} · T
+                    {String(activeAutosave.turn).padStart(2, '0')} · Vítimas{' '}
+                    {activeAutosave.victimsRescued}/{activeAutosave.victimsTotal}
+                  </div>
+                </div>
+                <span className="text-xs font-semibold text-emerald-300 whitespace-nowrap shrink-0">
+                  Continuar →
+                </span>
+              </button>
+            )}
+
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <button
                 type="button"
@@ -173,6 +204,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     : 'Operação Guiada'}
               </button>
             </div>
+
+            <button
+              type="button"
+              data-testid="open-settings-btn"
+              onClick={onOpenSettings}
+              className="w-full px-4 py-2.5 rounded-lg bg-[#111822]/95 hover:bg-[#192434] border border-slate-700/85 text-slate-200 hover:text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap min-h-[44px]"
+            >
+              <Settings className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>Configurações</span>
+              <span className="text-xs font-normal text-slate-400 hidden sm:inline">
+                · Áudio, Qualidade, Daltonismo e Turno
+              </span>
+            </button>
           </div>
         </div>
       </main>
@@ -180,9 +224,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* Flat Borderless Control Hints in Safe Bottom Margin */}
       <footer className="relative z-10 px-5 sm:px-10 md:px-14 lg:px-16 pb-4 pt-2">
         <p className="text-xs text-slate-400 tracking-wide">
-          Clique para mover/agir · Botão dir. inspeciona/gira 3D · Scroll zoom · V 3D/Topo · 1–5 Bombeiros · Espaço Turno
+          Clique inteligente no mapa · Ctrl+Z Desfazer · Botão dir. inspeciona/gira 3D · Scroll zoom · V 3D/Topo · 1–5 Bombeiros · Espaço Turno
         </p>
       </footer>
     </div>
   );
 };
+

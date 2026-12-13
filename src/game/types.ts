@@ -989,6 +989,93 @@ export interface OperationTraceabilityReport {
   scenarioChanges: string[];
 }
 
+export type TurnSpeedSetting = 'normal' | 'rapido' | 'instantaneo';
+
+export interface ReplayTileCell {
+  x: number;
+  y: number;
+  roomId: string;
+  roomType: RoomType;
+  fire: number;
+  ember: boolean;
+  smoke: number;
+  gas: number;
+  rubble: boolean;
+  electrified: boolean;
+  protectedTurns: number;
+  foamBlanketTurns: number;
+  floor?: 1 | 2;
+}
+
+export interface ReplayEdgeSnapshot {
+  key: string;
+  a: GridPos;
+  b: GridPos;
+  kind: EdgeKind;
+  wallDamage: number;
+  isExterior: boolean;
+  doorState?: DoorState;
+  windowState?: WindowState;
+}
+
+export interface ReplayFirefighterSnapshot {
+  id: string;
+  number: number;
+  callsign: string;
+  name: string;
+  x: number;
+  y: number;
+  accentColor: string;
+  status: FirefighterStatus;
+  carrying: boolean;
+  escorting: boolean;
+  health: number;
+  air: number;
+}
+
+export interface ReplayVictimSnapshot {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  revealed: boolean;
+  thermalIdentified: boolean;
+  rescued: boolean;
+  lost: boolean;
+  carriedBy: string | null;
+  escortedBy: string | null;
+}
+
+export interface TacticalReplayFrame {
+  turn: number;
+  label: string;
+  structuralIntegrityPct: number;
+  activeFires: number;
+  activeSmoke: number;
+  victimsRescued: number;
+  victimsTotal: number;
+  victimsLost: number;
+  truckWaterLiters: number;
+  truckPos: GridPos;
+  windLabel?: string;
+  tiles: ReplayTileCell[];
+  edges: ReplayEdgeSnapshot[];
+  firefighters: ReplayFirefighterSnapshot[];
+  victims: ReplayVictimSnapshot[];
+  eventsSummary: string[];
+}
+
+export interface ReplayMapMeta {
+  missionId: string;
+  missionTitle: string;
+  occurrenceCode?: string;
+  width: number;
+  height: number;
+  rooms: RoomDefinition[];
+  safeZoneTiles: GridPos[];
+  hasSecondFloor?: boolean;
+}
+
 export interface MissionOutcome {
   result: 'victory' | 'defeat';
   reason: string;
@@ -1015,6 +1102,9 @@ export interface MissionOutcome {
   /** Fase 2: Avaliação Pós-Operação Detalhada de Comando */
   commandEvaluation?: PostOperationCommandEvaluation;
   decisionsSummary: string[];
+  /** Quadros gravados a cada turno para o Visualizador de Replay Tático */
+  replayFrames?: TacticalReplayFrame[];
+  replayMapMeta?: ReplayMapMeta;
 }
 
 export interface TacticalGameState {
@@ -1049,6 +1139,8 @@ export interface TacticalGameState {
   lastTurnEvents: TurnEvent[];
   /** Log resumido de acontecimentos recentes */
   actionLog: string[];
+  /** Quadros táticos gravados a cada turno para replay pós-operação */
+  replayFrames?: TacticalReplayFrame[];
   outcome: MissionOutcome | null;
 }
 
