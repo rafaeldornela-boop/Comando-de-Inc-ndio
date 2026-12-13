@@ -43,6 +43,7 @@ const MISSION_ILLUSTRATIONS: Record<string, string> = {
   condominio_acacias: imgCondominio,
   posto_horizonte: imgPosto,
   sitio_boa_vista: imgSitio,
+  sobrado_aurora: imgResidencia,
 };
 
 const SCENARIO_TYPE_LABELS: Record<ScenarioType, string> = {
@@ -54,6 +55,7 @@ const SCENARIO_TYPE_LABELS: Record<ScenarioType, string> = {
   rural: 'Incêndio Rural',
   galpao: 'Galpão',
   gas: 'Vazamento de Gás',
+  sobrado: 'Sobrado 2 Pavimentos',
 };
 
 interface StationScreenProps {

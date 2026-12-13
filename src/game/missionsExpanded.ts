@@ -961,8 +961,261 @@ export const MISSION_SITIO_BOA_VISTA: MissionBlueprint = {
   ],
 };
 
+/**
+ * OCORRÊNCIA 07: SOBRADO AURORA (Residência de 2 Pavimentos — Escada Interna + Acesso por Escada ABT)
+ */
+export const MISSION_SOBRADO_AURORA: MissionBlueprint = {
+  config: {
+    id: 'sobrado_aurora',
+    occurrenceCode: 'OC-07',
+    title: 'Sobrado Aurora (2 Pavimentos)',
+    subtitle: 'Residência de 2 Andares · Escada Interna e Acesso por Escada ABT',
+    scenarioType: 'sobrado',
+    difficulty: 'Alta',
+    briefing:
+      'Incêndio estrutural em sobrado urbano de dois pavimentos. As chamas iniciaram na cozinha do 1º andar e a fumaça subiu rapidamente pelo vão da escada interna até o 2º pavimento, isolando moradores nos quartos superiores. Utilize a escada interna e a escada prolongável da ABT na sacada do 2º andar para ataque coordenado e resgate vertical.',
+    uncertaintyHint:
+      'Despacho inicial: moradores relataram fumaça intensa no 2º pavimento; condições da escada interna e posição exata das vítimas superiores exigem reconhecimento.',
+    knownRisks: [
+      'Fogo ativo no 1º e no 2º pavimento simultaneamente',
+      'Fumaça densa subindo pelo vão da escada interna',
+      'Vítimas isoladas na suíte e escritório do 2º andar',
+      'Quadro elétrico no térreo e registro de gás na cozinha',
+    ],
+    hasNeighborExposure: true,
+    hasSecondFloor: true,
+    secondFloorBounds: { minX: 6, maxX: 10, minY: 1, maxY: 7 },
+    staircaseTiles: [{ x: 5, y: 4 }, { x: 6, y: 4 }],
+    ladderAccessPos: { x: 6, y: 1 },
+    width: 12,
+    height: 9,
+    maxStructuralIntegrity: 26,
+    seed: 20261707,
+    rooms: [
+      { id: 'safe_zone', name: 'Rua / Zona Segura ABT', shortName: 'ZONA SEGURA', type: 'safe_zone', labelPos: { x: 0, y: 2 }, floor: 1 },
+      { id: 'exterior', name: 'Calçada e Recuo Lateral', shortName: 'EXTERIOR', type: 'exterior', labelPos: { x: 4, y: 0 }, floor: 1 },
+      { id: 'hall_1f', name: 'Hall e Sala (1º Andar)', shortName: 'SALA 1º', type: 'living_room', labelPos: { x: 3, y: 3 }, floor: 1 },
+      { id: 'kitchen_1f', name: 'Cozinha e Serviço (1º Andar)', shortName: 'COZINHA 1º', type: 'kitchen', labelPos: { x: 3, y: 6 }, floor: 1 },
+      { id: 'stair_base', name: 'Escada Interna (Base 1º)', shortName: 'ESCADA 1º', type: 'hallway', labelPos: { x: 5, y: 4 }, floor: 1 },
+      { id: 'landing_2f', name: 'Patamar e Sacada (2º Andar)', shortName: 'PATAMAR 2º', type: 'hallway', labelPos: { x: 6, y: 3 }, floor: 2 },
+      { id: 'suite_2f', name: 'Suíte Principal (2º Andar)', shortName: 'SUÍTE 2º', type: 'bedroom', labelPos: { x: 8, y: 2 }, floor: 2 },
+      { id: 'office_2f', name: 'Quarto / Escritório (2º Andar)', shortName: 'QUARTO 2º', type: 'office', labelPos: { x: 8, y: 6 }, floor: 2 },
+    ] as RoomDefinition[],
+    safeZoneTiles: STANDARD_SAFE_ZONE,
+    resupplyTiles: STANDARD_RESUPPLY,
+    truckInitialPos: { x: 0, y: 4 },
+    truckWaterCapacityLiters: 1500,
+    hydrants: [
+      { id: 'hyd_sob_1', name: 'Hidrante da Esquina Norte', pos: { x: 1, y: 1 }, flowRateLpm: 620 },
+      { id: 'hyd_sob_2', name: 'Hidrante da Alameda Sul', pos: { x: 1, y: 8 }, flowRateLpm: 580 },
+    ],
+  },
+
+  createTiles: () => {
+    const width = 12;
+    const height = 9;
+    const grid: Tile[][] = [];
+
+    const classify = (
+      x: number,
+      y: number,
+    ): { roomId: string; roomType: RoomType; combustible: CombustibleType; floor: 1 | 2 } => {
+      if (x <= 1 && y >= 2 && y <= 7) {
+        return { roomId: 'safe_zone', roomType: 'safe_zone', combustible: 'none', floor: 1 };
+      }
+      if (x < 2 || x > 10 || y < 1 || y > 7) {
+        return { roomId: 'exterior', roomType: 'exterior', combustible: 'none', floor: 1 };
+      }
+      // 1º Pavimento (x = 2..5, y = 1..7)
+      if (x <= 5) {
+        if (x === 5 && y >= 3 && y <= 5) {
+          return { roomId: 'stair_base', roomType: 'hallway', combustible: 'medium', floor: 1 };
+        }
+        if (y >= 5) {
+          return { roomId: 'kitchen_1f', roomType: 'kitchen', combustible: 'high', floor: 1 };
+        }
+        return { roomId: 'hall_1f', roomType: 'living_room', combustible: 'medium', floor: 1 };
+      }
+      // 2º Pavimento elevado (x = 6..10, y = 1..7)
+      if (x === 6) {
+        return { roomId: 'landing_2f', roomType: 'hallway', combustible: 'medium', floor: 2 };
+      }
+      if (y <= 3) {
+        return { roomId: 'suite_2f', roomType: 'bedroom', combustible: 'high', floor: 2 };
+      }
+      return { roomId: 'office_2f', roomType: 'office', combustible: 'medium', floor: 2 };
+    };
+
+    for (let y = 0; y < height; y++) {
+      const row: Tile[] = [];
+      for (let x = 0; x < width; x++) {
+        const meta = classify(x, y);
+        const isOutside = !isEnclosedRoom(meta.roomType);
+        const isStaircase = (x === 5 && y === 4) || (x === 6 && y === 4);
+        const isLadderAccess = x === 6 && y === 1;
+        row.push({
+          x,
+          y,
+          roomId: meta.roomId,
+          roomType: meta.roomType,
+          floor: meta.floor,
+          isStaircase,
+          isLadderAccess,
+          combustible: meta.combustible,
+          fire: 0,
+          ember: false,
+          smoke: 0,
+          gas: 0,
+          neighborRisk: x === 10 && y >= 2 && y <= 6,
+          structuralDamage: 0,
+          rubble: false,
+          hazardFuel: false,
+          explored: isOutside || isLadderAccess,
+          visible: isOutside || isLadderAccess,
+          thermalRevealed: false,
+        });
+      }
+      grid.push(row);
+    }
+
+    // 1º Pavimento: foco inicial intenso na cozinha e calor subindo para a escada
+    grid[6][3].fire = 2;
+    grid[6][3].smoke = 2;
+    grid[6][4].fire = 1;
+    grid[6][4].smoke = 2;
+    grid[5][4].smoke = 2;
+    grid[4][5].smoke = 2; // Vão da escada interna
+
+    // 2º Pavimento: fumaça pesada no patamar e foco propagado na suíte e escritório
+    grid[4][6].smoke = 3;
+    grid[3][6].smoke = 2;
+    grid[2][8].fire = 2;
+    grid[2][8].smoke = 3;
+    grid[3][8].fire = 1;
+    grid[3][8].smoke = 2;
+    grid[5][8].fire = 1;
+    grid[5][8].smoke = 2;
+    grid[6][9].smoke = 2;
+
+    // Painel elétrico (1º andar) e registro de gás (cozinha 1º andar)
+    grid[2][2].electricalPanel = true;
+    grid[2][2].electricalShutoff = false;
+    grid[6][2].gasValve = true;
+    grid[6][2].gasValveClosed = false;
+    grid[6][3].gas = 1;
+
+    // Mobiliário contextualizado nos dois pavimentos
+    grid[2][3].decorProps = [{ kind: 'sofa', rotY: Math.PI / 2, offsetX: -0.05, offsetZ: 0.05 }];
+    grid[3][4].decorProps = [{ kind: 'table', offsetX: 0, offsetZ: 0 }];
+    grid[7][3].decorProps = [{ kind: 'stove', rotY: Math.PI, offsetX: 0, offsetZ: 0.12 }];
+    grid[7][4].decorProps = [{ kind: 'fridge', rotY: Math.PI, offsetX: 0.14, offsetZ: 0.1 }];
+    grid[1][9].decorProps = [{ kind: 'nightstand', rotY: Math.PI / 2, offsetX: 0.04, offsetZ: 0 }];
+    grid[2][10].decorProps = [{ kind: 'wardrobe', rotY: -Math.PI / 2, offsetX: 0.16, offsetZ: 0 }];
+    grid[5][10].decorProps = [{ kind: 'desk', rotY: -Math.PI / 2, offsetX: 0.1, offsetZ: 0 }];
+    grid[7][8].decorProps = [{ kind: 'bookshelf', rotY: Math.PI, offsetX: 0, offsetZ: 0.16 }];
+
+    return grid;
+  },
+
+  createEdges: () => {
+    const tiles = MISSION_SOBRADO_AURORA.createTiles();
+    const edges = buildScenarioWalls(tiles);
+
+    // 1º Pavimento: entrada principal, janela frontal e ligações internas
+    addEdge(edges, { x: 1, y: 3 }, { x: 2, y: 3 }, { kind: 'door', wallDamage: 0, isExterior: true, doorState: 'closed' });
+    addEdge(edges, { x: 1, y: 6 }, { x: 2, y: 6 }, { kind: 'window', wallDamage: 0, isExterior: true, windowState: 'closed' });
+    addEdge(edges, { x: 3, y: 4 }, { x: 3, y: 5 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'open' });
+    addEdge(edges, { x: 4, y: 3 }, { x: 5, y: 3 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'open' });
+    addEdge(edges, { x: 4, y: 5 }, { x: 5, y: 5 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'open' });
+
+    // Transição entre 1º e 2º pavimentos: vão da escada interna aberto (5,4 <-> 6,4)
+    addEdge(edges, { x: 5, y: 4 }, { x: 6, y: 4 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'open' });
+
+    // Acesso pela Escada Prolongável da ABT na sacada do 2º pavimento (6,0 <-> 6,1 e 5,1 <-> 6,1)
+    addEdge(edges, { x: 6, y: 0 }, { x: 6, y: 1 }, { kind: 'window', wallDamage: 0, isExterior: true, windowState: 'open' });
+    addEdge(edges, { x: 5, y: 1 }, { x: 6, y: 1 }, { kind: 'door', wallDamage: 0, isExterior: true, doorState: 'open' });
+
+    // 2º Pavimento: portas para suíte e quarto/escritório + janelas externas de ventilação
+    addEdge(edges, { x: 6, y: 2 }, { x: 7, y: 2 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'closed' });
+    addEdge(edges, { x: 6, y: 5 }, { x: 7, y: 5 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'locked' });
+    addEdge(edges, { x: 8, y: 3 }, { x: 8, y: 4 }, { kind: 'door', wallDamage: 0, isExterior: false, doorState: 'closed' });
+    addEdge(edges, { x: 8, y: 0 }, { x: 8, y: 1 }, { kind: 'window', wallDamage: 0, isExterior: true, windowState: 'closed' });
+    addEdge(edges, { x: 9, y: 7 }, { x: 9, y: 8 }, { kind: 'window', wallDamage: 0, isExterior: true, windowState: 'closed' });
+
+    return edges;
+  },
+
+  createFirefighters: createDefaultSquad,
+
+  createPois: () => [
+    {
+      id: 'poi_sob_1',
+      kind: 'victim',
+      name: 'Sr. Henrique (Morador · 2º Andar)',
+      description: 'Isolado na suíte do 2º pavimento pela fumaça vinda do vão da escada interna.',
+      pos: { x: 9, y: 2 },
+      revealed: false,
+      thermalIdentified: false,
+      health: 86,
+      stabilized: false,
+      carriedBy: null,
+      rescued: false,
+      lost: false,
+      victimProfile: {
+        bodyType: 'adult_male',
+        pose: 'seated_wall',
+        shirtColor: '#2563EB',
+        pantsColor: '#1E293B',
+        hairColor: '#94A3B8',
+        skinColor: '#DFB18B',
+        hairStyle: 'short',
+        conscious: true,
+      },
+    },
+    {
+      id: 'poi_sob_2',
+      kind: 'victim',
+      name: 'Beatriz (Estudante · 2º Andar)',
+      description: 'Desorientada atrás da porta trancada do escritório superior com inalação moderada de fumaça.',
+      pos: { x: 9, y: 6 },
+      revealed: false,
+      thermalIdentified: false,
+      health: 84,
+      stabilized: false,
+      carriedBy: null,
+      rescued: false,
+      lost: false,
+      victimProfile: {
+        bodyType: 'adult_female',
+        pose: 'lying_side',
+        shirtColor: '#9333EA',
+        pantsColor: '#334155',
+        hairColor: '#271711',
+        skinColor: '#C98E66',
+        hairStyle: 'bun',
+        conscious: false,
+      },
+    },
+    {
+      id: 'poi_sob_3',
+      kind: 'false_alarm',
+      name: 'Sinal Acústico (1º Andar)',
+      description: 'Alarme doméstico disparado na sala do térreo — nenhum morador preso neste ponto.',
+      pos: { x: 3, y: 2 },
+      revealed: false,
+      thermalIdentified: false,
+      health: 100,
+      stabilized: false,
+      carriedBy: null,
+      rescued: false,
+      lost: false,
+    },
+  ],
+};
+
 export const EXPANDED_MISSIONS: MissionBlueprint[] = [
   MISSION_CONDOMINIO_ACACIAS,
   MISSION_POSTO_HORIZONTE,
   MISSION_SITIO_BOA_VISTA,
+  MISSION_SOBRADO_AURORA,
 ];

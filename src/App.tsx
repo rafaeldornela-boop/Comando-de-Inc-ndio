@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { soundEngine } from './audio/soundEngine';
+import {
+  AudioSettings,
+  loadAudioSettings,
+  saveAudioSettings,
+  soundEngine,
+} from './audio/soundEngine';
 import { OpsDrawerTab } from './components/CommandCenterDrawer';
 import { ConfirmActionDialog } from './components/ConfirmActionDialog';
 import { DispatchPrepScreen } from './components/DispatchPrepScreen';
@@ -14,8 +19,13 @@ import {
   loadGraphicsQualityPreference,
   saveGraphicsQualityPreference,
 } from './scene3d/graphicsQuality';
-import { SceneActionFx } from './scene3d/TacticalScene3D';
+import {
+  FloorViewFilter,
+  SceneActionFx,
+  SceneVisualOptions,
+} from './scene3d/TacticalScene3D';
 import { TacticalViewport3D } from './scene3d/TacticalViewport3D';
+import { DEFAULT_SCENE_VISUAL_OPTIONS } from './scene3d/visualOptions';
 import {
   getSelectedFirefighter,
   performBreach,
@@ -103,11 +113,49 @@ import {
 import { getHydrantAt, isTruckAnchorTile } from './game/water';
 
 const TURN_ANIMATION_MS = 1250;
+const VISUAL_OPTIONS_STORAGE_KEY = 'comando_incendio_visual_options_v1';
 
 function checkAutostart(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   return params.get('autostart') === '1';
+}
+
+function getInitialMissionId(): string {
+  if (typeof window === 'undefined') return MISSION_RESIDENCIA_ALMEIDA.config.id;
+  const params = new URLSearchParams(window.location.search);
+  const requested = params.get('mission');
+  if (requested) {
+    return getMissionById(requested).config.id;
+  }
+  return MISSION_RESIDENCIA_ALMEIDA.config.id;
+}
+
+function loadVisualOptions(): SceneVisualOptions {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...DEFAULT_SCENE_VISUAL_OPTIONS };
+    }
+    const raw = window.localStorage.getItem(VISUAL_OPTIONS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SCENE_VISUAL_OPTIONS };
+    const parsed = JSON.parse(raw) as Partial<SceneVisualOptions>;
+    return {
+      showThreatOverlay: Boolean(parsed.showThreatOverlay),
+      colorblindMode: Boolean(parsed.colorblindMode),
+    };
+  } catch {
+    return { ...DEFAULT_SCENE_VISUAL_OPTIONS };
+  }
+}
+
+function saveVisualOptions(opts: SceneVisualOptions): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(VISUAL_OPTIONS_STORAGE_KEY, JSON.stringify(opts));
+    }
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
 }
 
 interface PendingConfirmAction {
@@ -118,20 +166,22 @@ interface PendingConfirmAction {
 
 export function App() {
   const [campaign, setCampaign] = useState<CampaignState>(() => loadCampaignState());
-  const [activeMissionId, setActiveMissionId] = useState<string>(
-    MISSION_RESIDENCIA_ALMEIDA.config.id,
-  );
-  const [gameState, setGameState] = useState<TacticalGameState>(() =>
-    createInitialMissionState(
-      MISSION_RESIDENCIA_ALMEIDA,
+  const [activeMissionId, setActiveMissionId] = useState<string>(() => getInitialMissionId());
+  const [gameState, setGameState] = useState<TacticalGameState>(() => {
+    const bp = getMissionById(getInitialMissionId());
+    return createInitialMissionState(
+      bp,
       checkAutostart() ? 'playing' : 'title',
       loadCampaignState(),
-    ),
-  );
+    );
+  });
   const [record, setRecord] = useState<SavedRecord>(() =>
-    loadMissionRecord(MISSION_RESIDENCIA_ALMEIDA.config.id),
+    loadMissionRecord(getInitialMissionId()),
   );
-  const [muted, setMuted] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+  const muted = audioSettings.muted;
+  const [visualOptions, setVisualOptions] = useState<SceneVisualOptions>(() => loadVisualOptions());
+  const [floorView, setFloorView] = useState<FloorViewFilter>('all');
   const [showLogDrawer, setShowLogDrawer] = useState(false);
   const [opsDrawerTab, setOpsDrawerTab] = useState<OpsDrawerTab>('command');
   const [qualityPreference, setQualityPreference] = useState<GraphicsQualityPreference>(() =>
@@ -160,6 +210,56 @@ export function App() {
   const [isTurnAnimating, setIsTurnAnimating] = useState(false);
   const turnTimerRef = useRef<number | null>(null);
   const outcomeAppliedRef = useRef<boolean>(false);
+  const prevRadioCountRef = useRef<number>(gameState.operations?.radioMessages.length ?? 0);
+
+  // Apply & persist Audio Mixer settings immediately
+  useEffect(() => {
+    soundEngine.applySettings(audioSettings);
+    saveAudioSettings(audioSettings);
+  }, [audioSettings]);
+
+  // Persist 3D visual options
+  useEffect(() => {
+    saveVisualOptions(visualOptions);
+  }, [visualOptions]);
+
+  // Reset floor selector to 'all' whenever mission changes
+  useEffect(() => {
+    setFloorView('all');
+  }, [gameState.mission.id]);
+
+  // Drive continuous procedural fire/smoke ambience from live game state
+  useEffect(() => {
+    let activeFires = 0;
+    let maxFireLevel = 0;
+    let smokeCount = 0;
+    for (let y = 0; y < gameState.height; y++) {
+      for (let x = 0; x < gameState.width; x++) {
+        const t = gameState.tiles[y]?.[x];
+        if (!t) continue;
+        if (t.fire > 0) {
+          activeFires += 1;
+          if (t.fire > maxFireLevel) maxFireLevel = t.fire;
+        }
+        if (t.smoke > 0) smokeCount += 1;
+      }
+    }
+    soundEngine.updateAmbience({
+      activeFires,
+      maxFireLevel,
+      smokeCount,
+      active: gameState.phase === 'playing',
+    });
+  }, [gameState]);
+
+  // Play tactical radio chirp whenever a new incoming radio transmission arrives during active play
+  useEffect(() => {
+    const count = gameState.operations?.radioMessages.length ?? 0;
+    if (gameState.phase === 'playing' && count > prevRadioCountRef.current) {
+      soundEngine.play('radio_chirp');
+    }
+    prevRadioCountRef.current = count;
+  }, [gameState.phase, gameState.operations?.radioMessages.length]);
 
   // Persist tutorial progress on every change
   useEffect(() => {
@@ -366,8 +466,16 @@ export function App() {
   }, []);
 
   const handleToggleMute = useCallback(() => {
-    const nextMuted = soundEngine.toggleMute();
-    setMuted(nextMuted);
+    setAudioSettings((prev) => {
+      const next = { ...prev, muted: !prev.muted };
+      soundEngine.applySettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeAudioSettings = useCallback((next: AudioSettings) => {
+    setAudioSettings(next);
+    soundEngine.applySettings(next);
   }, []);
 
   const handleChangeQualityPreference = useCallback((pref: GraphicsQualityPreference) => {
@@ -381,7 +489,7 @@ export function App() {
       setFeedbackText(res.message);
       if (res.sound) soundEngine.play(res.sound);
       if (res.ok && res.fxPos && fxKind) {
-        pushFx(fxKind, fromPos, res.fxPos, fxKind === 'thermal' ? 680 : 420);
+        pushFx(fxKind, fromPos, res.fxPos, fxKind === 'thermal' ? 1150 : 420);
       }
       if (res.ok) {
         const evaluated = evaluateMissionOutcome(res.state);
@@ -416,7 +524,11 @@ export function App() {
     const ff = getSelectedFirefighter(gameState);
     if (!ff) return;
     const res = performReconnectBestHoseLine(gameState, ff.id);
-    applyActionResult(res, ff.pos, res.ok ? 'water' : undefined);
+    applyActionResult(
+      res.ok ? { ...res, sound: 'hose_connect' } : res,
+      ff.pos,
+      res.ok ? 'water' : undefined,
+    );
     if (res.ok) {
       recordTutorialEvent({ kind: 'hose_line', ok: true }, res.state);
     }
@@ -520,6 +632,22 @@ export function App() {
           break;
         default:
           return;
+      }
+
+      if (res.ok) {
+        if (activeMode === 'hose_line') {
+          res = { ...res, sound: 'hose_connect' };
+        } else if (activeMode === 'move') {
+          const destTile = res.state.tiles[pos.y]?.[pos.x];
+          const fromTile = gameState.tiles[selectedFf.pos.y]?.[selectedFf.pos.x];
+          if (
+            destTile?.isLadderAccess ||
+            fromTile?.isLadderAccess ||
+            (destTile?.floor && fromTile?.floor && destTile.floor !== fromTile.floor)
+          ) {
+            res = { ...res, sound: 'ladder' };
+          }
+        }
       }
 
       if (res.ok && (activeMode === 'inspect' || activeMode === 'first_aid')) {
@@ -717,7 +845,11 @@ export function App() {
     (kind: SupportResourceKind) => {
       if (gameState.phase !== 'playing' || isTurnAnimating) return;
       const res = performRequestSupport(gameState, kind);
-      applyActionResult(res, { x: 0, y: 2 }, res.ok ? 'support' : undefined);
+      applyActionResult(
+        res.ok ? { ...res, sound: 'radio_chirp' } : res,
+        { x: 0, y: 2 },
+        res.ok ? 'support' : undefined,
+      );
     },
     [gameState, isTurnAnimating, applyActionResult],
   );
@@ -728,7 +860,11 @@ export function App() {
       ? performRequestSupport(gameState, 'bombeiros')
       : performCallReinforcement(gameState);
     const spawnPos = res.fxPos ?? { x: 0, y: 2 };
-    applyActionResult(res, spawnPos, res.ok ? 'support' : undefined);
+    applyActionResult(
+      res.ok ? { ...res, sound: 'radio_chirp' } : res,
+      spawnPos,
+      res.ok ? 'support' : undefined,
+    );
   }, [gameState, isTurnAnimating, applyActionResult]);
 
   const handleToggleLogDrawer = useCallback(() => {
@@ -774,7 +910,11 @@ export function App() {
       if (gameState.phase !== 'playing' || isTurnAnimating) return;
       const res = issueOperationalOrder(gameState, params);
       const ff = getSelectedFirefighter(gameState);
-      applyActionResult(res, res.fxPos ?? ff?.pos ?? { x: 0, y: 2 }, res.ok ? 'support' : undefined);
+      applyActionResult(
+        res.ok ? { ...res, sound: 'radio_chirp' } : res,
+        res.fxPos ?? ff?.pos ?? { x: 0, y: 2 },
+        res.ok ? 'support' : undefined,
+      );
     },
     [gameState, isTurnAnimating, applyActionResult],
   );
@@ -794,7 +934,10 @@ export function App() {
       if (gameState.phase !== 'playing' || isTurnAnimating) return;
       const res = cancelOperationalOrder(gameState, orderId);
       const ff = getSelectedFirefighter(gameState);
-      applyActionResult(res, ff?.pos ?? { x: 0, y: 2 });
+      applyActionResult(
+        res.ok ? { ...res, sound: 'undo' } : res,
+        ff?.pos ?? { x: 0, y: 2 },
+      );
     },
     [gameState, isTurnAnimating, applyActionResult],
   );
@@ -824,8 +967,20 @@ export function App() {
     setTurnAnimEvents(nextState.lastTurnEvents);
     setTurnAnimNonce((n) => n + 1);
 
+    const hasExplosion = nextState.lastTurnEvents.some((e) => e.kind === 'gas_explosion');
+    const hasCollapse = nextState.lastTurnEvents.some(
+      (e) => e.kind === 'rubble_fall' || e.kind === 'structure_damage'
+    );
+    const hasFlashover = nextState.lastTurnEvents.some((e) => e.kind === 'flashover');
     const hasCritical = nextState.lastTurnEvents.some((e) => e.severity === 'critical');
-    if (hasCritical) {
+
+    if (hasExplosion) {
+      soundEngine.play('explosion');
+    } else if (hasCollapse) {
+      soundEngine.play('collapse');
+    } else if (hasFlashover) {
+      soundEngine.play('flashover');
+    } else if (hasCritical) {
       soundEngine.play('alarm');
     } else if (nextState.lastTurnEvents.length > 0) {
       soundEngine.play('fire_spread');
@@ -958,6 +1113,7 @@ export function App() {
       if (pendingConfirm) {
         if (e.key === 'Escape') {
           e.preventDefault();
+          soundEngine.play('undo');
           setPendingConfirm(null);
         }
         return;
@@ -974,6 +1130,7 @@ export function App() {
       if (gameState.phase === 'dispatch') {
         if (e.key === 'Escape') {
           e.preventDefault();
+          soundEngine.play('undo');
           openStation();
         }
         return;
@@ -982,6 +1139,7 @@ export function App() {
       if (gameState.phase === 'station') {
         if (e.key === 'Escape') {
           e.preventDefault();
+          soundEngine.play('undo');
           returnToTitle();
         }
         return;
@@ -990,6 +1148,14 @@ export function App() {
       if (key === 'm') {
         e.preventDefault();
         handleToggleMute();
+        return;
+      }
+
+      if (e.key === 'Escape' && gameState.phase === 'playing' && gameState.activeMode !== 'move') {
+        e.preventDefault();
+        soundEngine.play('undo');
+        setGameState((prev) => setActionMode(prev, 'move'));
+        setFeedbackText('Modo de ação cancelado. Retornando para deslocamento.');
         return;
       }
 
@@ -1058,6 +1224,7 @@ export function App() {
     trainingModalOpen,
     pendingConfirm,
     gameState.phase,
+    gameState.activeMode,
     gameState.firefighters,
     isTurnAnimating,
     activeMissionId,
@@ -1099,11 +1266,15 @@ export function App() {
         <TacticalTopBar
           state={gameState}
           muted={muted}
+          audioSettings={audioSettings}
+          visualOptions={visualOptions}
           isTurnAnimating={isTurnAnimating}
           showLogDrawer={showLogDrawer}
           tutorialActive={Boolean(tutorialGuidance)}
           qualityPreference={qualityPreference}
           activeQualityTier={activeQualityTier}
+          onChangeAudioSettings={handleChangeAudioSettings}
+          onChangeVisualOptions={setVisualOptions}
           onChangeQualityPreference={handleChangeQualityPreference}
           onCallReinforcement={handleCallReinforcement}
           onTogglePositionTruck={handleTogglePositionTruck}
@@ -1127,6 +1298,10 @@ export function App() {
           turnAnimDurationMs={TURN_ANIMATION_MS}
           isTitleShowcase={isTitle || isStation || isDispatch}
           qualityPreference={qualityPreference}
+          floorView={floorView}
+          visualOptions={visualOptions}
+          onChangeFloorView={setFloorView}
+          onChangeVisualOptions={setVisualOptions}
           onActiveQualityTierChange={setActiveQualityTier}
           onTileClick={handleTileClick}
           onTileRightClick={handleTileRightClick}
@@ -1234,6 +1409,10 @@ export function App() {
       {/* Pause Modal */}
       {gameState.phase === 'paused' && (
         <PauseModal
+          audioSettings={audioSettings}
+          visualOptions={visualOptions}
+          onChangeAudioSettings={handleChangeAudioSettings}
+          onChangeVisualOptions={setVisualOptions}
           onResume={handleTogglePause}
           onRestart={() => startMission(undefined, true)}
           onOpenTrainingCenter={() => {
@@ -1274,7 +1453,10 @@ export function App() {
       {pendingConfirm && (
         <ConfirmActionDialog
           confirmation={pendingConfirm.dialog}
-          onCancel={() => setPendingConfirm(null)}
+          onCancel={() => {
+            soundEngine.play('undo');
+            setPendingConfirm(null);
+          }}
           onConfirm={(suppress) => {
             if (suppress && pendingConfirm.suppressKey === 'end_turn') {
               setSuppressEndTurnConfirm(true);

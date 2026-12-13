@@ -34,6 +34,10 @@ export function createFirefighterModel(
 ): {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
   carriedVictimMount: THREE.Group;
   selectionRing: THREE.Mesh;
   carryIndicator: THREE.Mesh;
@@ -103,9 +107,16 @@ export function createFirefighterModel(
   });
   const skinMat = new THREE.MeshStandardMaterial({ color: 0xd6a581, roughness: 0.72, metalness: 0.04 });
 
-  // 1-2. Boots / Legs
-  addPart(bodyGroup, new THREE.CylinderGeometry(0.085, 0.095, 0.34, 10), bootMat, [-0.11, 0.17, 0]);
-  addPart(bodyGroup, new THREE.CylinderGeometry(0.085, 0.095, 0.34, 10), bootMat, [0.11, 0.17, 0]);
+  // 1-2. Articulated Legs (hip pivots at y = 0.34)
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(-0.11, 0.34, 0);
+  bodyGroup.add(leftLegPivot);
+  addPart(leftLegPivot, new THREE.CylinderGeometry(0.085, 0.095, 0.34, 10), bootMat, [0, -0.17, 0]);
+
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(0.11, 0.34, 0);
+  bodyGroup.add(rightLegPivot);
+  addPart(rightLegPivot, new THREE.CylinderGeometry(0.085, 0.095, 0.34, 10), bootMat, [0, -0.17, 0]);
 
   // 3. Turnout Coat Torso
   addPart(bodyGroup, new THREE.CylinderGeometry(0.2, 0.23, 0.44, 12), gearMat, [0, 0.54, 0]);
@@ -113,9 +124,16 @@ export function createFirefighterModel(
   // 4. Reflective High-Vis Chest Band
   addPart(bodyGroup, new THREE.CylinderGeometry(0.215, 0.225, 0.08, 12), stripeMat, [0, 0.46, 0]);
 
-  // 5-6. Arms
-  addPart(bodyGroup, new THREE.CapsuleGeometry(0.065, 0.22, 4, 8), gearMat, [-0.25, 0.54, 0.04], [0.25, 0, 0.18]);
-  addPart(bodyGroup, new THREE.CapsuleGeometry(0.065, 0.22, 4, 8), gearMat, [0.25, 0.54, 0.08], [-0.45, 0, -0.15]);
+  // 5-6. Articulated Arms (shoulder pivots at y = 0.68)
+  const leftArmPivot = new THREE.Group();
+  leftArmPivot.position.set(-0.25, 0.68, 0.02);
+  bodyGroup.add(leftArmPivot);
+  addPart(leftArmPivot, new THREE.CapsuleGeometry(0.065, 0.22, 4, 8), gearMat, [0, -0.14, 0.02], [0.22, 0, 0.14]);
+
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(0.25, 0.68, 0.02);
+  bodyGroup.add(rightArmPivot);
+  addPart(rightArmPivot, new THREE.CapsuleGeometry(0.065, 0.22, 4, 8), gearMat, [0, -0.14, 0.05], [-0.36, 0, -0.12]);
 
   // 7. EPR / SCBA Oxygen Cylinder on Back
   addPart(bodyGroup, new THREE.CapsuleGeometry(0.085, 0.24, 6, 10), tankMat, [0, 0.58, -0.22]);
@@ -130,26 +148,26 @@ export function createFirefighterModel(
   // 10. Front Visor / Face Shield
   addPart(bodyGroup, new THREE.BoxGeometry(0.2, 0.08, 0.08), visorMat, [0, 0.88, 0.13]);
 
-  // 11. Specialty Hand Tool Silhouette
+  // 11. Specialty Hand Tool Silhouette (parented inside rightArmPivot so it swings/raises naturally!)
   const toolMetal = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.26, metalness: 0.8 });
   const toolRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.32, metalness: 0.35 });
   if (ff.specialty === 'firefighting') {
     // Pressurized Hose Nozzle
-    addPart(bodyGroup, new THREE.CylinderGeometry(0.04, 0.055, 0.34, 10), toolMetal, [0.26, 0.48, 0.26], [Math.PI / 2, 0, 0]);
+    addPart(rightArmPivot, new THREE.CylinderGeometry(0.04, 0.055, 0.34, 10), toolMetal, [0.01, -0.2, 0.22], [Math.PI / 2, 0, 0]);
   } else if (ff.specialty === 'breaching') {
     // Fire Axe
-    addPart(bodyGroup, new THREE.CylinderGeometry(0.022, 0.022, 0.56, 8), new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.8 }), [0.28, 0.56, 0.22], [0.4, 0, 0]);
-    addPart(bodyGroup, new THREE.BoxGeometry(0.04, 0.16, 0.14), toolMetal, [0.28, 0.78, 0.32]);
+    addPart(rightArmPivot, new THREE.CylinderGeometry(0.022, 0.022, 0.56, 8), new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.8 }), [0.03, -0.12, 0.2], [0.4, 0, 0]);
+    addPart(rightArmPivot, new THREE.BoxGeometry(0.04, 0.16, 0.14), toolMetal, [0.03, 0.1, 0.3]);
   } else if (ff.specialty === 'search_rescue') {
     // Thermal Camera
-    addPart(bodyGroup, new THREE.BoxGeometry(0.12, 0.12, 0.16), new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.3, metalness: 0.4 }), [0.26, 0.52, 0.24]);
+    addPart(rightArmPivot, new THREE.BoxGeometry(0.12, 0.12, 0.16), new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.3, metalness: 0.4 }), [0.01, -0.16, 0.22]);
   } else if (ff.specialty === 'hazmat') {
     // Multigas Detector & Hazmat chemical canister
-    addPart(bodyGroup, new THREE.BoxGeometry(0.11, 0.14, 0.08), new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.32, metalness: 0.35 }), [0.26, 0.52, 0.22]);
-    addPart(bodyGroup, new THREE.CylinderGeometry(0.014, 0.014, 0.14, 6), toolMetal, [0.26, 0.62, 0.22]);
+    addPart(rightArmPivot, new THREE.BoxGeometry(0.11, 0.14, 0.08), new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.32, metalness: 0.35 }), [0.01, -0.16, 0.2]);
+    addPart(rightArmPivot, new THREE.CylinderGeometry(0.014, 0.014, 0.14, 6), toolMetal, [0.01, -0.06, 0.2]);
   } else {
     // Medkit / APH bag
-    addPart(bodyGroup, new THREE.BoxGeometry(0.18, 0.14, 0.1), toolRed, [0.28, 0.45, 0.2]);
+    addPart(rightArmPivot, new THREE.BoxGeometry(0.18, 0.14, 0.1), toolRed, [0.03, -0.23, 0.18]);
   }
 
   // Carrying indicator halo above shoulder
@@ -183,7 +201,18 @@ export function createFirefighterModel(
   (badge.material as THREE.SpriteMaterial).depthTest = false;
   root.add(badge);
 
-  return { root, bodyGroup, carriedVictimMount, selectionRing, carryIndicator, badge };
+  return {
+    root,
+    bodyGroup,
+    leftLegPivot,
+    rightLegPivot,
+    leftArmPivot,
+    rightArmPivot,
+    carriedVictimMount,
+    selectionRing,
+    carryIndicator,
+    badge,
+  };
 }
 
 /**

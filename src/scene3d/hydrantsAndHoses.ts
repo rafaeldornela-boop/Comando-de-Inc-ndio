@@ -207,6 +207,7 @@ export function buildHoseLine3DGroup(
   gridToWorldX: (gx: number) => number,
   gridToWorldZ: (gy: number) => number,
   laneOffsetIndex = 0,
+  getElevationY?: (gx: number, gy: number) => number,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = `hose_${line.id}`;
@@ -243,6 +244,7 @@ export function buildHoseLine3DGroup(
   const pts: THREE.Vector3[] = line.path.map((p, idx) => {
     let wx = gridToWorldX(p.x);
     let wz = gridToWorldZ(p.y);
+    const elev = getElevationY ? getElevationY(p.x, p.y) : 0;
     if (idx === 0) {
       if (line.sourceKind === 'hydrant') {
         // Connect straight into the hydrant pillar corner
@@ -259,12 +261,12 @@ export function buildHoseLine3DGroup(
       // End neatly at the firefighter's nozzle foot position
       wx += laneOffset * 0.5;
     }
-    return new THREE.Vector3(wx, yBase, wz);
+    return new THREE.Vector3(wx, yBase + elev, wz);
   });
 
   // Handle 1-tile hose (firefighter standing on same tile as hydrant/truck)
   if (pts.length === 1) {
-    pts.push(new THREE.Vector3(pts[0].x + 0.26, yBase, pts[0].z + 0.22));
+    pts.push(new THREE.Vector3(pts[0].x + 0.26, pts[0].y, pts[0].z + 0.22));
   }
 
   const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.35);

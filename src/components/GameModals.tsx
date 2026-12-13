@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
+import { AudioSettings } from '../audio/soundEngine';
 import { CommandGrade, MissionOutcome } from '../game/types';
+import { SceneVisualOptions } from '../scene3d/visualOptions';
 
 interface PauseModalProps {
+  audioSettings?: AudioSettings;
+  visualOptions?: SceneVisualOptions;
+  onChangeAudioSettings?: (next: AudioSettings) => void;
+  onChangeVisualOptions?: (next: SceneVisualOptions) => void;
   onResume: () => void;
   onRestart: () => void;
   onOpenTrainingCenter: () => void;
@@ -11,6 +17,10 @@ interface PauseModalProps {
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
+  audioSettings,
+  visualOptions,
+  onChangeAudioSettings,
+  onChangeVisualOptions,
   onResume,
   onRestart,
   onOpenTrainingCenter,
@@ -23,18 +33,106 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="pause-title"
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4 animate-panel-in"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4 animate-panel-in overflow-y-auto"
     >
-      <div className="w-full max-w-sm bg-[#131A24] border border-slate-700 rounded-lg p-6 shadow-2xl">
+      <div className="w-full max-w-sm bg-[#131A24] border border-slate-700 rounded-lg p-6 shadow-2xl my-auto">
         <h2
           id="pause-title"
           className="font-display text-3xl font-extrabold tracking-tight text-slate-100 mb-1"
         >
           Ocorrência Pausada
         </h2>
-        <p className="text-sm text-slate-400 mb-6">
-          O tempo tático está suspenso. Retome o comando ou consulte a Central de Treinamento.
+        <p className="text-sm text-slate-400 mb-4">
+          O tempo tático está suspenso. Ajuste áudio/visual ou retome o comando.
         </p>
+
+        {audioSettings && onChangeAudioSettings && (
+          <div className="mb-4 p-3 rounded-md bg-[#0E141D] border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
+              <span>Mixer de Áudio</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeAudioSettings({ ...audioSettings, muted: !audioSettings.muted })
+                }
+                className="text-sky-300 hover:text-sky-200 cursor-pointer"
+              >
+                {audioSettings.muted ? 'Ativar Som' : 'Silenciar'}
+              </button>
+            </div>
+            {(
+              [
+                { key: 'masterVolume', label: 'Geral' },
+                { key: 'sfxVolume', label: 'Efeitos' },
+                { key: 'ambienceVolume', label: 'Ambiente' },
+                { key: 'radioVolume', label: 'Rádio' },
+              ] as const
+            ).map(({ key, label }) => {
+              const pct = Math.round(audioSettings[key] * 100);
+              return (
+                <label key={key} className="flex items-center gap-2 text-xs text-slate-300">
+                  <span className="w-16 shrink-0">{label}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={pct}
+                    aria-label={`Volume ${label}`}
+                    onChange={(e) =>
+                      onChangeAudioSettings({
+                        ...audioSettings,
+                        muted: false,
+                        [key]: Number(e.target.value) / 100,
+                      })
+                    }
+                    className="flex-1 accent-sky-400 cursor-pointer h-1.5"
+                  />
+                  <span className="w-8 text-right font-mono-tabular text-slate-400">{pct}%</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        {visualOptions && onChangeVisualOptions && (
+          <div className="mb-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              aria-pressed={visualOptions.showThreatOverlay}
+              onClick={() =>
+                onChangeVisualOptions({
+                  ...visualOptions,
+                  showThreatOverlay: !visualOptions.showThreatOverlay,
+                })
+              }
+              className={`min-h-[38px] px-2.5 rounded-md border text-xs font-semibold cursor-pointer transition-colors ${
+                visualOptions.showThreatOverlay
+                  ? 'bg-orange-500/20 border-orange-400 text-orange-100'
+                  : 'bg-[#17212E] border-slate-700/80 text-slate-300'
+              }`}
+            >
+              Ameaças: {visualOptions.showThreatOverlay ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              aria-pressed={visualOptions.colorblindMode}
+              onClick={() =>
+                onChangeVisualOptions({
+                  ...visualOptions,
+                  colorblindMode: !visualOptions.colorblindMode,
+                })
+              }
+              className={`min-h-[38px] px-2.5 rounded-md border text-xs font-semibold cursor-pointer transition-colors ${
+                visualOptions.colorblindMode
+                  ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                  : 'bg-[#17212E] border-slate-700/80 text-slate-300'
+              }`}
+            >
+              Daltonismo: {visualOptions.colorblindMode ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-col gap-2.5">
           <button

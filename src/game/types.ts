@@ -63,6 +63,8 @@ export interface RoomDefinition {
   shortName: string;
   type: RoomType;
   labelPos: GridPos;
+  /** Pavimento do cômodo (1 = térreo padrão, 2 = 2º andar elevado) */
+  floor?: 1 | 2;
 }
 
 export type PropKind =
@@ -186,6 +188,12 @@ export interface Tile {
   visible: boolean;
   /** Detectado recentemente por câmera térmica */
   thermalRevealed: boolean;
+  /** Pavimento físico da célula na renderização 3D (1 = térreo padrão, 2 = 2º andar elevado) */
+  floor?: 1 | 2;
+  /** Célula com escada interna ligando o 1º ao 2º pavimento */
+  isStaircase?: boolean;
+  /** Célula de varanda/janela no 2º pavimento alcançada pela escada estendida da viatura ABT */
+  isLadderAccess?: boolean;
   /** Elemento principal / interativo vinculado à lógica na cena 3D */
   prop?: PropKind;
   /** Composição de múltiplos objetos decorativos independentes nesta célula (não bloqueiam movimento) */
@@ -544,7 +552,8 @@ export type ScenarioType =
   | 'industrial'
   | 'gas'
   | 'posto'
-  | 'rural';
+  | 'rural'
+  | 'sobrado';
 
 export interface MissionConfig {
   id: string;
@@ -570,6 +579,14 @@ export interface MissionConfig {
   truckWaterCapacityLiters?: number;
   /** Hidrantes presentes no cenário */
   hydrants?: HydrantConfig[];
+  /** Indica que a ocorrência possui 2º pavimento elevado (ex.: OC-07) */
+  hasSecondFloor?: boolean;
+  /** Limites de grade da laje elevada do 2º pavimento */
+  secondFloorBounds?: { minX: number; maxX: number; minY: number; maxY: number };
+  /** Células conectadas pela escada interna [base 1º andar, topo 2º andar] */
+  staircaseTiles?: [GridPos, GridPos];
+  /** Célula de acesso no 2º pavimento onde a escada estendida da ABT se apoia */
+  ladderAccessPos?: GridPos;
 }
 
 export type CommandGrade = 'S' | 'A' | 'B' | 'C' | 'F';
@@ -1018,6 +1035,7 @@ export interface ActionResult {
   sound?:
     | 'step'
     | 'hose'
+    | 'hose_connect'
     | 'extinguisher'
     | 'door'
     | 'breach'
@@ -1029,6 +1047,13 @@ export interface ActionResult {
     | 'resupply'
     | 'trade'
     | 'support'
+    | 'radio_chirp'
+    | 'undo'
+    | 'explosion'
+    | 'flashover'
+    | 'collapse'
+    | 'ladder'
+    | 'floor_switch'
     | 'alarm'
     | 'error';
   fxPos?: GridPos;

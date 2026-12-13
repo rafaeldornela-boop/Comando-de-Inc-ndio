@@ -891,8 +891,8 @@ test('water 12: final mission outcome report includes water used, refills, sourc
 // EXPANSION PACK TESTS: OC-04 CONDOMÍNIO, OC-05 POSTO, OC-06 SÍTIO RURAL
 // ============================================================================
 
-test('expansion 1: all 6 missions initialize cleanly with valid 12x9 grids, rooms, edges, and unique scenario types', () => {
-  assert.equal(MISSIONS.length, 6);
+test('expansion 1: all 7 missions initialize cleanly with valid 12x9 grids, rooms, edges, and unique scenario types', () => {
+  assert.equal(MISSIONS.length, 7);
   const ids = MISSIONS.map((m) => m.config.id);
   assert.deepEqual(ids, [
     'residencia_almeida',
@@ -901,10 +901,11 @@ test('expansion 1: all 6 missions initialize cleanly with valid 12x9 grids, room
     'condominio_acacias',
     'posto_horizonte',
     'sitio_boa_vista',
+    'sobrado_aurora',
   ]);
 
   const scenarioTypes = new Set(MISSIONS.map((m) => m.config.scenarioType));
-  assert.equal(scenarioTypes.size, 6);
+  assert.equal(scenarioTypes.size, 7);
 
   for (const bp of [MISSION_CONDOMINIO_ACACIAS, MISSION_POSTO_HORIZONTE, MISSION_SITIO_BOA_VISTA]) {
     const state = createInitialMissionState(bp, 'playing');

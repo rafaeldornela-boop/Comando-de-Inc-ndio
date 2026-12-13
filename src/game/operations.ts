@@ -391,6 +391,44 @@ const SCENARIO_DISPATCH_REPORTS: Record<string, DispatchReport> = {
       },
     ],
   },
+  sobrado_aurora: {
+    missionId: 'sobrado_aurora',
+    occurrenceCode: 'OC-07',
+    occurrenceType: 'Incêndio estrutural em sobrado de 2 pavimentos',
+    address: 'Rua Aurora Paulista, 418 — Bairro Bela Vista',
+    callTime: '21:18',
+    callerOrigin: 'Chamado 193 · Vizinho da casa em frente',
+    callerStatement:
+      '“Saiu muita fumaça escura pelas janelas do segundo andar do sobrado! O pessoal gritou da sacada de cima dizendo que a escada está tomada pela fumaça.”',
+    preliminaryVictims:
+      'Relato de possíveis moradores isolados nos quartos do 2º pavimento; situação no térreo ainda incerta.',
+    knownRisks: [
+      'Edificação de 2 pavimentos com propagação vertical de fumaça pelo vão da escada',
+      'Possíveis moradores retidos no 2º andar com acesso alternativo pela sacada',
+      'Instalações de gás e energia ativas no pavimento térreo',
+    ],
+    dispatchedResources: [
+      'Viatura ABT-04 (1.500 L · Escada Prolongável)',
+      'Guarnição de 1ª Resposta (Estação 01)',
+    ],
+    unconfirmedInfo: [
+      'Integridade da escada interna e intensidade das chamas no 1º pavimento',
+      'Número exato de ocupantes na suíte e no escritório do 2º andar',
+      'Se a porta do quarto/escritório superior está destrancada',
+    ],
+    preliminaryBeliefs: [
+      {
+        id: 'sob_ground_clear',
+        claim: 'Solicitante supôs que o fogo estivesse concentrado apenas no 2º andar.',
+        status: 'unconfirmed',
+      },
+      {
+        id: 'sob_stair_passable',
+        claim: 'Não foi confirmado se a escada interna permite acesso sem ataque prévio.',
+        status: 'unconfirmed',
+      },
+    ],
+  },
 };
 
 const SCENARIO_RADIO_SCRIPTS: Record<string, ScenarioRadioCue[]> = {
@@ -552,6 +590,33 @@ const SCENARIO_RADIO_SCRIPTS: Record<string, ScenarioRadioCue[]> = {
       sender: 'apoio',
       senderLabel: 'Polícia Rural · Acesso',
       text: 'Estrada vicinal desobstruída para passagem de caminhão-pipa. Confirmadas 2 pessoas na sede do sítio.',
+      severity: 'info',
+      requiresPolice: true,
+    },
+  ],
+  sobrado_aurora: [
+    {
+      id: 'sob_t2_witness',
+      triggerTurn: 2,
+      sender: 'testemunha',
+      senderLabel: 'Vizinho (Rua Aurora)',
+      text: 'A escada da ABT já está apoiada na sacada do 2º andar! Vi movimento na janela da suíte superior!',
+      severity: 'warning',
+    },
+    {
+      id: 'sob_t3_caller',
+      triggerTurn: 3,
+      sender: 'co_193',
+      senderLabel: 'CO-193 · Atualização',
+      text: 'Morador do térreo saiu ileso e confirmou que há gás encanado ativo na cozinha e duas pessoas no pavimento superior.',
+      severity: 'critical',
+    },
+    {
+      id: 'sob_police_clarify',
+      triggerTurn: 2,
+      sender: 'apoio',
+      senderLabel: 'Polícia Militar · Perímetro',
+      text: 'Rua Aurora interditada para operação da escada ABT. Confirmados 2 moradores no 2º andar do sobrado.',
       severity: 'info',
       requiresPolice: true,
     },

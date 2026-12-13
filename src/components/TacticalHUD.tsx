@@ -37,11 +37,13 @@ import {
   X,
   ZapOff,
 } from 'lucide-react';
+import { AudioSettings } from '../audio/soundEngine';
 import {
   GRAPHICS_QUALITY_PRESETS,
   GraphicsQualityPreference,
   GraphicsQualityTier,
 } from '../scene3d/graphicsQuality';
+import { SceneVisualOptions } from '../scene3d/visualOptions';
 import { getSelectedFirefighter } from '../game/actions';
 import {
   ActionAvailability,
@@ -218,11 +220,15 @@ function renderEquipmentIcon(item: EquipmentItem): React.ReactNode {
 export const TacticalTopBar: React.FC<{
   state: TacticalGameState;
   muted: boolean;
+  audioSettings: AudioSettings;
+  visualOptions: SceneVisualOptions;
   isTurnAnimating: boolean;
   showLogDrawer: boolean;
   tutorialActive: boolean;
   qualityPreference: GraphicsQualityPreference;
   activeQualityTier: GraphicsQualityTier;
+  onChangeAudioSettings: (next: AudioSettings) => void;
+  onChangeVisualOptions: (next: SceneVisualOptions) => void;
   onChangeQualityPreference: (pref: GraphicsQualityPreference) => void;
   onCallReinforcement: () => void;
   onTogglePositionTruck: () => void;
@@ -236,11 +242,15 @@ export const TacticalTopBar: React.FC<{
 }> = ({
   state,
   muted,
+  audioSettings,
+  visualOptions,
   isTurnAnimating,
   showLogDrawer,
   tutorialActive,
   qualityPreference,
   activeQualityTier,
+  onChangeAudioSettings,
+  onChangeVisualOptions,
   onChangeQualityPreference,
   onCallReinforcement,
   onTogglePositionTruck,
@@ -841,6 +851,98 @@ export const TacticalTopBar: React.FC<{
               })}
             </div>
           </div>
+
+          {/* 3D Visual Accessibility & Threat Overlay Toggles */}
+          <div className="pt-2 border-t border-slate-800 space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-200">Visualização Tática 3D</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="menu-toggle-threats-btn"
+                aria-pressed={visualOptions.showThreatOverlay}
+                onClick={() =>
+                  onChangeVisualOptions({
+                    ...visualOptions,
+                    showThreatOverlay: !visualOptions.showThreatOverlay,
+                  })
+                }
+                className={`min-h-[38px] px-2 rounded border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  visualOptions.showThreatOverlay
+                    ? 'bg-orange-500/25 border-orange-400 text-orange-100'
+                    : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                <span>Ameaças</span>
+              </button>
+              <button
+                type="button"
+                data-testid="menu-toggle-colorblind-btn"
+                aria-pressed={visualOptions.colorblindMode}
+                onClick={() =>
+                  onChangeVisualOptions({
+                    ...visualOptions,
+                    colorblindMode: !visualOptions.colorblindMode,
+                  })
+                }
+                className={`min-h-[38px] px-2 rounded border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  visualOptions.colorblindMode
+                    ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                    : 'bg-[#17202C] border-slate-700/80 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>Daltonismo</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Audio Mixer (Master / SFX / Ambience / Radio) */}
+          <div data-testid="audio-mixer-panel" className="pt-2 border-t border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-200">Mixer de Áudio</span>
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 cursor-pointer"
+              >
+                {muted ? 'Ativar Som' : 'Silenciar'}
+              </button>
+            </div>
+            {(
+              [
+                { key: 'masterVolume', testKey: 'master', label: 'Geral' },
+                { key: 'sfxVolume', testKey: 'sfx', label: 'Efeitos' },
+                { key: 'ambienceVolume', testKey: 'ambience', label: 'Ambiente' },
+                { key: 'radioVolume', testKey: 'radio', label: 'Rádio' },
+              ] as const
+            ).map(({ key, testKey, label }) => {
+              const pct = Math.round(audioSettings[key] * 100);
+              return (
+                <label key={key} className="flex items-center gap-2 text-[11px] text-slate-300">
+                  <span className="w-16 shrink-0">{label}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={pct}
+                    data-testid={`audio-slider-${testKey}`}
+                    aria-label={`Volume ${label}`}
+                    onChange={(e) =>
+                      onChangeAudioSettings({
+                        ...audioSettings,
+                        muted: false,
+                        [key]: Number(e.target.value) / 100,
+                      })
+                    }
+                    className="flex-1 accent-sky-400 cursor-pointer h-1.5"
+                  />
+                  <span className="w-8 text-right font-mono-tabular text-slate-400">{pct}%</span>
+                </label>
+              );
+            })}
+          </div>
         </div>
       )}
     </header>
@@ -930,11 +1032,11 @@ export const TacticalOverlays: React.FC<{
   return (
     <div className="absolute inset-0 z-10 pointer-events-none p-2 sm:p-4 safe-inset-x flex flex-col justify-between">
       <div className="flex items-start justify-between gap-2 sm:gap-3 flex-1 min-h-0">
-        {/* Left Stack: Progressive Tutorial + Turn / Field Alerts (clears 44px camera bar above) */}
+        {/* Left Stack: Progressive Tutorial + Turn / Field Alerts (clears camera + floor/visual bars above) */}
         <div
-          className={`flex flex-col gap-2 max-w-[calc(100vw-16px)] sm:max-w-sm pointer-events-auto mt-12 md:mt-11 ${
-            showLogDrawer ? 'hidden md:flex' : 'flex'
-          }`}
+          className={`flex flex-col gap-2 max-w-[calc(100vw-16px)] sm:max-w-sm pointer-events-auto ${
+            state.mission.hasSecondFloor ? 'mt-[106px] sm:mt-11' : 'mt-24 sm:mt-11'
+          } ${showLogDrawer ? 'hidden md:flex' : 'flex'}`}
         >
           {tutorialGuidance && (
             <TutorialOverlay

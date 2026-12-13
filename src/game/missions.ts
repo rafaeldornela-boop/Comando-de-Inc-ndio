@@ -16,6 +16,7 @@ import {
   MISSION_CONDOMINIO_ACACIAS,
   MISSION_POSTO_HORIZONTE,
   MISSION_SITIO_BOA_VISTA,
+  MISSION_SOBRADO_AURORA,
 } from './missionsExpanded';
 
 export interface MissionBlueprint {
@@ -1131,6 +1132,7 @@ export {
   MISSION_CONDOMINIO_ACACIAS,
   MISSION_POSTO_HORIZONTE,
   MISSION_SITIO_BOA_VISTA,
+  MISSION_SOBRADO_AURORA,
 };
 
 export const MISSIONS: MissionBlueprint[] = [

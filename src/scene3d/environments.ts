@@ -114,6 +114,24 @@ export function getScenarioVisualConfig(scenarioType: ScenarioType): ScenarioVis
         exteriorFloorHex: 0x484a27, // Dry olive pasture edge
         doorHex: 0x7c3f1d,
       };
+    case 'sobrado':
+      return {
+        backgroundHex: 0x0f1624,
+        fogHex: 0x0f1624,
+        fogDensity: 0.017,
+        hemiSkyHex: 0x93c5fd,
+        hemiGroundHex: 0x2d333b,
+        hemiIntensity: 0.94,
+        keyColorHex: 0xfff3de,
+        keyIntensity: 1.54,
+        rimColorHex: 0x38bdf8,
+        rimIntensity: 0.62,
+        extWallHex: 0xa89f91,
+        intWallHex: 0xcbd5e1,
+        wallCapHex: 0x1e293b,
+        exteriorFloorHex: 0x2b3644,
+        doorHex: 0xb45309,
+      };
     case 'residencia':
     default:
       return {
@@ -285,7 +303,7 @@ export function buildScenarioEnvironment(
   const gridH = state.height; // 9
   const scenario = state.mission.scenarioType;
 
-  if (scenario === 'residencia') {
+  if (scenario === 'residencia' || scenario === 'sobrado') {
     buildResidentialWorld(envGroup, gridW, gridH, textures);
   } else if (scenario === 'comercial') {
     buildCommercialWorld(envGroup, gridW, gridH, textures);
